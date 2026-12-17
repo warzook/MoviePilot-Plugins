@@ -364,7 +364,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.2.0"
+    plugin_version = "0.2.1"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -382,6 +382,8 @@ class DelayedUpload115(_PluginBase):
     _keep_structure: bool = True
     _delete_after_upload: bool = False
     _upload_existing: bool = False
+    # 一次性开关：保存配置后立即执行一轮扫描，随后自动关闭
+    _onlyonce: bool = False
 
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
@@ -425,6 +427,7 @@ class DelayedUpload115(_PluginBase):
         self._keep_structure = _as_bool(config.get("keep_structure"), True)
         self._delete_after_upload = _as_bool(config.get("delete_after_upload"), False)
         self._upload_existing = _as_bool(config.get("upload_existing"), False)
+        self._onlyonce = _as_bool(config.get("onlyonce"))
         self._scan_lock = threading.Lock()
         self._state = self._load_state() if self._mappings else None
         for mapping in self._mappings:
@@ -433,6 +436,45 @@ class DelayedUpload115(_PluginBase):
                 logger.warn(
                     f"【115延迟上传】监控目录不是绝对路径：{local_dir}（请填写容器内绝对路径）"
                 )
+        if self._onlyonce:
+            # 先关闭一次性开关并写回配置，避免下次重启重复触发
+            self._onlyonce = False
+            self._persist_config()
+            if self._mappings:
+                logger.info("【115延迟上传】收到立即扫描请求，即将执行一轮扫描")
+                self._schedule_once_scan()
+
+    def _persist_config(self) -> None:
+        """
+        将当前运行配置写回插件配置，用于关闭一次性开关「立即扫描一次」。
+        """
+        self.update_config(
+            {
+                "enabled": self._enabled,
+                "monitor_mappings": _format_mappings(self._mappings),
+                "delay_minutes": self._delay_minutes,
+                "stable_seconds": self._stable_seconds,
+                "scan_interval_minutes": self._scan_interval_minutes,
+                "keep_structure": self._keep_structure,
+                "delete_after_upload": self._delete_after_upload,
+                "upload_existing": self._upload_existing,
+                "onlyonce": False,
+            }
+        )
+
+    def _schedule_once_scan(self) -> None:
+        """
+        在短暂延迟后执行一轮即时扫描，避免阻塞插件配置保存请求。
+        """
+        timer = threading.Timer(3.0, self._run_once_scan)
+        timer.daemon = True
+        timer.start()
+
+    def _run_once_scan(self) -> None:
+        """
+        立即扫描一次：复用带锁的扫描入口，插件未启用时也可手动触发。
+        """
+        self._scan_tick(force=True)
 
     def get_state(self) -> bool:
         """
@@ -492,7 +534,7 @@ class DelayedUpload115(_PluginBase):
                             "content": [
                                 {
                                     "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
+                                    "props": {"cols": 12, "md": 3},
                                     "content": [
                                         {
                                             "component": "VSwitch",
@@ -507,7 +549,22 @@ class DelayedUpload115(_PluginBase):
                                 },
                                 {
                                     "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
+                                    "props": {"cols": 12, "md": 3},
+                                    "content": [
+                                        {
+                                            "component": "VSwitch",
+                                            "props": {
+                                                "model": "onlyonce",
+                                                "label": "立即扫描一次",
+                                                "hint": "保存后立即执行一轮扫描，随后自动关闭",
+                                                "persistentHint": True,
+                                            },
+                                        }
+                                    ],
+                                },
+                                {
+                                    "component": "VCol",
+                                    "props": {"cols": 12, "md": 3},
                                     "content": [
                                         {
                                             "component": "VTextField",
@@ -528,7 +585,7 @@ class DelayedUpload115(_PluginBase):
                                 },
                                 {
                                     "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
+                                    "props": {"cols": 12, "md": 3},
                                     "content": [
                                         {
                                             "component": "VTextField",
@@ -687,6 +744,7 @@ class DelayedUpload115(_PluginBase):
                 "keep_structure": True,
                 "delete_after_upload": False,
                 "upload_existing": False,
+                "onlyonce": False,
             },
         )
 
@@ -1839,11 +1897,13 @@ class DelayedUpload115(_PluginBase):
         state["current"] = None
         return state
 
-    def _scan_tick(self, *args: Any, **kwargs: Any) -> None:
+    def _scan_tick(self, *args: Any, force: bool = False, **kwargs: Any) -> None:
         """
         后台定时服务入口：串行执行一轮扫描，捕获并记录异常。
+
+        :param force: 为 True 时忽略插件启用状态，用于「立即扫描一次」
         """
-        if not self._enabled:
+        if not self._enabled and not force:
             return
         lock = self._scan_lock
         if lock is None:

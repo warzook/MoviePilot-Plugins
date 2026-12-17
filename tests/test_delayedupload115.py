@@ -456,7 +456,16 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
             textareas[props["model"]] = props
 
     assert set(fields) == {"delay_minutes", "stable_seconds", "scan_interval_minutes"}
-    assert set(switches) == {"enabled", "keep_structure", "delete_after_upload", "upload_existing"}
+    assert set(switches) == {
+        "enabled",
+        "onlyonce",
+        "keep_structure",
+        "delete_after_upload",
+        "upload_existing",
+    }
+    assert switches["onlyonce"]["label"] == "立即扫描一次"
+    assert "立即" in switches["onlyonce"]["hint"]
+    assert defaults["onlyonce"] is False
     assert set(textareas) == {"monitor_mappings"}
     assert textareas["monitor_mappings"]["label"] == "目录映射（每行一条）"
     assert "=>" in textareas["monitor_mappings"]["placeholder"]
@@ -797,3 +806,65 @@ def test_invalid_mapping_does_not_block_other_directories(plugin_factory, tmp_pa
     assert fake.uploaded[0]["name"] == "ok.mkv"
     assert fake.uploaded[0]["dir"] == "/正常/"
     assert "不存在" in store["state"]["last_error"]
+
+
+def test_onlyonce_switch_triggers_immediate_scan_and_resets(plugin_factory, monkeypatch, tmp_path):
+    """「立即扫描一次」开关保存后触发即时扫描，并自动写回配置关闭开关。"""
+    scheduled = []
+    persisted = {}
+
+    monkeypatch.setattr(
+        mod.DelayedUpload115,
+        "_schedule_once_scan",
+        lambda self: scheduled.append(True),
+    )
+    monkeypatch.setattr(
+        mod.DelayedUpload115,
+        "update_config",
+        lambda self, config, plugin_id=None: persisted.update(config) or True,
+        raising=False,
+    )
+
+    plugin, _ = plugin_factory(FakeU115(), onlyonce=True)
+
+    assert scheduled == [True]
+    assert plugin._onlyonce is False
+    assert persisted["onlyonce"] is False
+    assert persisted["monitor_mappings"] == f"{tmp_path} => /待整理"
+    assert persisted["delay_minutes"] == 10
+
+
+def test_onlyonce_scan_runs_even_when_plugin_disabled(plugin_factory, monkeypatch, tmp_path):
+    """插件未启用时，立即扫描入口仍能执行一轮扫描；普通定时入口则保持跳过。"""
+    monkeypatch.setattr(mod.DelayedUpload115, "_schedule_once_scan", lambda self: None)
+    monkeypatch.setattr(
+        mod.DelayedUpload115,
+        "update_config",
+        lambda self, config, plugin_id=None: True,
+        raising=False,
+    )
+    target = tmp_path / "new.mkv"
+    write_file(target, b"new", mtime=1000)
+    plugin, store = plugin_factory(
+        FakeU115(),
+        enabled=False,
+        onlyonce=True,
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+    )
+
+    assert plugin.get_state() is False
+    plugin._scan_tick()
+    assert "state" not in store
+
+    plugin._run_once_scan()
+    assert store["state"]["baseline_done"] is True
+    assert str(target) in store["state"]["watching"]
+
+
+def test_onlyonce_flag_defaults_off_in_form_defaults(plugin_factory):
+    """未开启立即扫描时，表单默认值中的 onlyonce 为关闭状态。"""
+    plugin, _ = plugin_factory(FakeU115())
+    _, defaults = plugin.get_form()
+    assert defaults["onlyonce"] is False
