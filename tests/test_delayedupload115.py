@@ -385,7 +385,8 @@ def test_service_registration_and_form(plugin_factory, tmp_path):
 
     form, defaults = plugin.get_form()
     assert form and defaults["delay_minutes"] == 30
-    assert defaults["target_folder"] == "/"
+    # 旧版单目录配置会预填为新版目录映射默认值
+    assert defaults["monitor_mappings"] == f"{tmp_path} => /待整理"
 
     page = plugin.get_page()
     assert isinstance(page, list)
@@ -443,6 +444,7 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
 
     fields = {}
     switches = {}
+    textareas = {}
     for node in _walk_nodes(form):
         component = node.get("component")
         props = node.get("props") or {}
@@ -450,9 +452,15 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
             fields[props["model"]] = props
         elif component == "VSwitch":
             switches[props["model"]] = props
+        elif component == "VTextarea":
+            textareas[props["model"]] = props
 
-    assert set(fields) == {"monitor_dir", "target_folder", "delay_minutes", "stable_seconds", "scan_interval_minutes"}
+    assert set(fields) == {"delay_minutes", "stable_seconds", "scan_interval_minutes"}
     assert set(switches) == {"enabled", "keep_structure", "delete_after_upload", "upload_existing"}
+    assert set(textareas) == {"monitor_mappings"}
+    assert textareas["monitor_mappings"]["label"] == "目录映射（每行一条）"
+    assert "=>" in textareas["monitor_mappings"]["placeholder"]
+    assert "=>" in textareas["monitor_mappings"]["hint"]
     assert fields["delay_minutes"]["label"] == "延迟上传"
     assert fields["delay_minutes"]["suffix"] == "分钟"
     assert fields["delay_minutes"]["min"] == 1 and fields["delay_minutes"]["max"] == 10080
@@ -464,7 +472,7 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
     assert "（分钟）" not in serialized and "（秒）" not in serialized
     assert defaults["delay_minutes"] == 30
     # 所有字段都提供了提示且数值字段有步长
-    assert all(props.get("hint") for props in [*fields.values(), *switches.values()])
+    assert all(props.get("hint") for props in [*fields.values(), *switches.values(), *textareas.values()])
     assert all(fields[model].get("step") == 1 for model in ("delay_minutes", "stable_seconds", "scan_interval_minutes"))
 
 
@@ -637,3 +645,155 @@ def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
         "观察中": "warning",
         "失败": "error",
     }
+
+
+def test_parse_mappings_format_and_dedupe():
+    """映射配置支持多种分隔符、注释、默认目标目录，并以最后一条去重。"""
+    mappings = mod._parse_mappings(
+        "# 注释\n\n"
+        "/a => /目标A\n"
+        "/b -> /目标B/\n"
+        "/c | /目标C\n"
+        "/d\n"
+        "/a => /目标A2\n"
+    )
+    assert mappings == [
+        {"local": "/a", "target": "/目标A2"},
+        {"local": "/b", "target": "/目标B"},
+        {"local": "/c", "target": "/目标C"},
+        {"local": "/d", "target": "/"},
+    ]
+
+
+def test_multi_directory_mapping_routes_uploads(plugin_factory, tmp_path):
+    """多目录监控时每个目录上传到各自对应的 115 文件夹，并保留相对子目录结构。"""
+    movies = tmp_path / "movies"
+    tv = tmp_path / "tv"
+    movie = movies / "a.mkv"
+    episode = tv / "S01" / "e01.mkv"
+    write_file(movie, b"a", mtime=1000)
+    write_file(episode, b"e", mtime=1000)
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake,
+        monitor_mappings=f"{movies} => /电影\n{tv} => /剧集",
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    routed = {item["name"]: item["dir"] for item in fake.uploaded}
+    assert routed == {"a.mkv": "/电影/", "e01.mkv": "/剧集/S01/"}
+    messages = {entry["name"]: entry["message"] for entry in store["state"]["history"]}
+    assert messages["a.mkv"] == "/电影/a.mkv"
+    assert messages["e01.mkv"] == "/剧集/S01/e01.mkv"
+
+    # 多目录模式下队列父路径附带监控目录名，配置摘要逐条列映射
+    serialized = json.dumps(plugin.get_page(), ensure_ascii=False)
+    assert "目录映射 1" in serialized and "目录映射 2" in serialized
+
+
+def test_multi_directory_most_specific_mapping_wins(plugin_factory, tmp_path):
+    """嵌套监控目录时，文件按最具体的监控目录（路径最长）决定上传目标。"""
+    parent = tmp_path / "parent"
+    child = parent / "child"
+    write_file(child / "nested.mkv", b"n", mtime=1000)
+    write_file(parent / "top.mkv", b"t", mtime=1000)
+    fake = FakeU115()
+    plugin, _ = plugin_factory(
+        fake,
+        monitor_mappings=f"{parent} => /父\n{child} => /子",
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    routed = {item["name"]: item["dir"] for item in fake.uploaded}
+    assert routed == {"nested.mkv": "/子/", "top.mkv": "/父/"}
+
+
+def test_multi_directory_independent_baseline(plugin_factory, tmp_path):
+    """已有目录保持基线，新增监控目录只对自身既有文件建基线，新文件上传到对应目标。"""
+    first = tmp_path / "first"
+    old_first = first / "old.mkv"
+    write_file(old_first, b"old", mtime=5000)
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake,
+        monitor_dir=str(first),
+        target_folder="/第一",
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=False,
+    )
+
+    plugin._scan_once(10000)
+    state = store["state"]
+    assert state["baseline_done"] is True
+    assert state["baselines"] == {str(first): True}
+    assert str(old_first) in state["processed"]
+
+    # 修改配置新增第二个监控目录并结合已有状态重新初始化
+    second = tmp_path / "second"
+    old_second = second / "existing.mkv"
+    write_file(old_second, b"old2", mtime=5000)
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_mappings": f"{first} => /第一\n{second} => /第二",
+            "delay_minutes": 1,
+            "stable_seconds": 0,
+            "scan_interval_minutes": 1,
+            "keep_structure": True,
+            "delete_after_upload": False,
+            "upload_existing": False,
+        }
+    )
+    plugin._scan_once(10100)
+    state = store["state"]
+    assert state["baselines"] == {str(first): True, str(second): True}
+    assert str(old_second) in state["processed"]
+    assert not fake.uploaded
+
+    new_second = second / "new.mkv"
+    write_file(new_second, b"new", mtime=10110)
+    plugin._scan_once(10200)
+    plugin._scan_once(10210)
+    assert store["state"]["pending"][str(new_second)]["due_at"] == 10270
+    plugin._scan_once(10270)
+    assert len(fake.uploaded) == 1
+    assert fake.uploaded[0]["name"] == "new.mkv"
+    assert fake.uploaded[0]["dir"] == "/第二/"
+
+
+def test_invalid_mapping_does_not_block_other_directories(plugin_factory, tmp_path):
+    """某个监控目录不存在时不影响其它有效目录的上传，并记录对应错误。"""
+    good = tmp_path / "good"
+    good_file = good / "ok.mkv"
+    write_file(good_file, b"ok", mtime=1000)
+    missing = tmp_path / "missing"
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake,
+        monitor_mappings=f"{missing} => /缺失\n{good} => /正常",
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert len(fake.uploaded) == 1
+    assert fake.uploaded[0]["name"] == "ok.mkv"
+    assert fake.uploaded[0]["dir"] == "/正常/"
+    assert "不存在" in store["state"]["last_error"]

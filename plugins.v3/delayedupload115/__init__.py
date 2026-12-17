@@ -131,6 +131,63 @@ def _normalize_remote_folder(raw: Any) -> str:
     return "/" + "/".join(parts) if parts else "/"
 
 
+def _normalize_local_dir(raw: Any) -> str:
+    """
+    规范化本地监控目录路径（去除首尾空白/引号，以及多余的末尾斜杠）。
+
+    :param raw: 用户填写的本地目录
+    :return: 规范化后的路径字符串
+    """
+    text = str(raw or "").strip().strip('"').strip("'")
+    if not text:
+        return ""
+    return os.path.normpath(text)
+
+
+def _parse_mappings(raw: Any) -> List[Dict[str, str]]:
+    """
+    解析目录映射配置文本：每行 `本地目录 => 115 目标文件夹`。
+
+    分隔符支持 `=>`、`->` 与 `|`；省略分隔符时 115 目标文件夹默认为 `/`。
+    空行与 # 开头的注释行会被忽略；同一本地目录重复出现时以最后一条为准。
+
+    :param raw: 多行映射配置文本
+    :return: [{"local": 本地目录, "target": 115 目标目录}, ...]
+    """
+    mappings: List[Dict[str, str]] = []
+    index_by_local: Dict[str, int] = {}
+    for line in str(raw or "").splitlines():
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        local = text
+        target = "/"
+        for sep in ("=>", "->", "|"):
+            if sep in text:
+                local, target = text.split(sep, 1)
+                break
+        local_dir = _normalize_local_dir(local)
+        if not local_dir:
+            continue
+        mapping = {"local": local_dir, "target": _normalize_remote_folder(target)}
+        if local_dir in index_by_local:
+            mappings[index_by_local[local_dir]] = mapping
+        else:
+            index_by_local[local_dir] = len(mappings)
+            mappings.append(mapping)
+    return mappings
+
+
+def _format_mappings(mappings: List[Dict[str, str]]) -> str:
+    """
+    将目录映射列表格式化为多行配置文本（用于表单默认值）。
+
+    :param mappings: 目录映射列表
+    :return: 每行一条 `本地目录 => 115 目标目录` 的文本
+    """
+    return "\n".join(f"{item['local']} => {item['target']}" for item in mappings)
+
+
 def _fingerprint(size: Any, mtime: Any) -> str:
     """
     生成文件版本指纹（大小 + 修改时间），用于判断文件是否变化或已处理。
@@ -307,7 +364,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.1.7"
+    plugin_version = "0.2.0"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -315,6 +372,8 @@ class DelayedUpload115(_PluginBase):
 
     # 运行时配置
     _enabled: bool = False
+    # 目录映射：本地监控目录 -> 115 目标文件夹（一一对应）
+    _mappings: List[Dict[str, str]] = []
     _monitor_dir: str = ""
     _target_folder: str = "/"
     _delay_minutes: int = 30
@@ -337,9 +396,23 @@ class DelayedUpload115(_PluginBase):
         self.stop_service()
         config = config or {}
         self._enabled = _as_bool(config.get("enabled"))
-        raw_dir = str(config.get("monitor_dir") or "").strip()
-        self._monitor_dir = raw_dir
-        self._target_folder = _normalize_remote_folder(config.get("target_folder"))
+        raw_mappings = str(config.get("monitor_mappings") or "").strip()
+        if raw_mappings:
+            self._mappings = _parse_mappings(raw_mappings)
+        else:
+            # 兼容旧版单目录配置（monitor_dir / target_folder）
+            legacy_dir = _normalize_local_dir(config.get("monitor_dir"))
+            if legacy_dir:
+                self._mappings = [
+                    {
+                        "local": legacy_dir,
+                        "target": _normalize_remote_folder(config.get("target_folder")),
+                    }
+                ]
+            else:
+                self._mappings = []
+        self._monitor_dir = self._mappings[0]["local"] if self._mappings else ""
+        self._target_folder = self._mappings[0]["target"] if self._mappings else "/"
         self._delay_minutes = _bounded_int(
             config.get("delay_minutes"), 30, _MIN_DELAY_MINUTES, _MAX_DELAY_MINUTES
         )
@@ -353,11 +426,13 @@ class DelayedUpload115(_PluginBase):
         self._delete_after_upload = _as_bool(config.get("delete_after_upload"), False)
         self._upload_existing = _as_bool(config.get("upload_existing"), False)
         self._scan_lock = threading.Lock()
-        self._state = self._load_state(self._monitor_dir) if self._monitor_dir else None
-        if self._monitor_dir and not Path(self._monitor_dir).is_absolute():
-            logger.warn(
-                f"【115延迟上传】监控目录不是绝对路径：{self._monitor_dir}（请填写容器内绝对路径）"
-            )
+        self._state = self._load_state() if self._mappings else None
+        for mapping in self._mappings:
+            local_dir = mapping["local"]
+            if local_dir and not Path(local_dir).is_absolute():
+                logger.warn(
+                    f"【115延迟上传】监控目录不是绝对路径：{local_dir}（请填写容器内绝对路径）"
+                )
 
     def get_state(self) -> bool:
         """
@@ -480,31 +555,23 @@ class DelayedUpload115(_PluginBase):
                             "content": [
                                 {
                                     "component": "VCol",
-                                    "props": {"cols": 12, "md": 6},
+                                    "props": {"cols": 12},
                                     "content": [
                                         {
-                                            "component": "VTextField",
+                                            "component": "VTextarea",
                                             "props": {
-                                                "model": "monitor_dir",
-                                                "label": "监控目录",
-                                                "placeholder": "/downloads/待上传115",
-                                                "hint": "容器内绝对路径，例如 /downloads/115待传",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 6},
-                                    "content": [
-                                        {
-                                            "component": "VTextField",
-                                            "props": {
-                                                "model": "target_folder",
-                                                "label": "115 目标文件夹",
-                                                "placeholder": "/待整理",
-                                                "hint": "115 内绝对路径，不存在会自动创建，/ 表示根目录",
+                                                "model": "monitor_mappings",
+                                                "label": "目录映射（每行一条）",
+                                                "placeholder": (
+                                                    "/downloads/待上传115 => /待整理\n"
+                                                    "/downloads/待上传115-剧集 => /待整理/剧集"
+                                                ),
+                                                "rows": 4,
+                                                "hint": (
+                                                    "格式：本地监控目录 => 115 目标文件夹；"
+                                                    "本地路径为容器内绝对路径，"
+                                                    "115 路径不存在会自动创建，/ 表示根目录"
+                                                ),
                                                 "persistentHint": True,
                                             },
                                         }
@@ -598,9 +665,9 @@ class DelayedUpload115(_PluginBase):
                                                 "style": "line-height:1.6;",
                                             },
                                             "text": (
-                                                "工作方式：定时扫描监控目录，文件稳定后延迟指定时间，按"
-                                                "「目标路径/子目录/文件名」上传到 115（同名跳过）。"
-                                                "依赖系统设置中已登录的 115 存储；"
+                                                "工作方式：按「目录映射」逐行监控本地目录，文件稳定后延迟指定时间，"
+                                                "上传到该目录对应的 115 目标文件夹（保留子目录结构时拼接相对子目录，"
+                                                "同名跳过）。依赖系统设置中已登录的 115 存储；"
                                                 "失败自动重试 3 次，超过上限的文件会在插件页列出，替换文件后可重新触发。"
                                             ),
                                         }
@@ -613,8 +680,7 @@ class DelayedUpload115(_PluginBase):
             ],
             {
                 "enabled": False,
-                "monitor_dir": "",
-                "target_folder": "/",
+                "monitor_mappings": _format_mappings(self._mappings),
                 "delay_minutes": 30,
                 "stable_seconds": 30,
                 "scan_interval_minutes": 1,
@@ -633,9 +699,13 @@ class DelayedUpload115(_PluginBase):
         """
         if not self._enabled:
             return [self._alert("插件未启用，请先在配置中启用。", "warning", margin=False)]
-        if not self._monitor_dir:
+        if not self._mappings:
             return [
-                self._alert("尚未配置监控目录，请填写容器内绝对路径并保存。", "warning", margin=False)
+                self._alert(
+                    "尚未配置目录映射，请填写「本地目录 => 115 目标文件夹」并保存。",
+                    "warning",
+                    margin=False,
+                )
             ]
 
         state = self.get_data(_STATE_KEY)
@@ -748,10 +818,19 @@ class DelayedUpload115(_PluginBase):
         if isinstance(current, dict) and current.get("path"):
             started = float(current.get("started") or now)
             current_path = Path(str(current.get("path")))
-            rel_parent = self._relative_parent(current_path)
-            dest_folder = PurePosixPath(self._target_folder)
-            if self._keep_structure and rel_parent:
-                dest_folder = dest_folder / rel_parent
+            cur_root = current.get("root")
+            cur_rel = current.get("rel_parent")
+            if cur_rel is None:
+                cur_rel = self._relative_parent(current_path, cur_root)
+            cur_target = current.get("target")
+            if not cur_target:
+                cur_mapping = self._mapping_for_root(cur_root) or self._mapping_for_path(
+                    current_path
+                )
+                cur_target = cur_mapping["target"] if cur_mapping else "/"
+            dest_folder = PurePosixPath(cur_target)
+            if self._keep_structure and cur_rel:
+                dest_folder = dest_folder / cur_rel
             dest_path = (dest_folder / current_path.name).as_posix()
             content.append(
                 {
@@ -884,7 +963,11 @@ class DelayedUpload115(_PluginBase):
                         "content": [status_pill],
                     },
                     self._file_cell(
-                        Path(path).name, str(item.get("rel_parent") or ""), file_note
+                        Path(path).name,
+                        self._display_parent(
+                            Path(path), item.get("root"), item.get("rel_parent")
+                        ),
+                        file_note,
                     ),
                     self._cell(_format_size(item.get("size")), "white-space:nowrap;", muted=True),
                     self._cell(due_text, "white-space:nowrap;"),
@@ -905,7 +988,9 @@ class DelayedUpload115(_PluginBase):
                         "props": {"style": _TD_STYLE + "white-space:nowrap;"},
                         "content": [self._pill("等待稳定", None)],
                     },
-                    self._file_cell(Path(path).name, self._relative_parent(Path(path))),
+                    self._file_cell(
+                        Path(path).name, self._display_parent(Path(path), watch.get("root"))
+                    ),
                     self._cell(_format_size(watch.get("size")), "white-space:nowrap;", muted=True),
                     self._cell(
                         f"稳定后延迟 {self._delay_minutes} 分钟",
@@ -950,7 +1035,7 @@ class DelayedUpload115(_PluginBase):
             )
             for path, item in failed_items:
                 name = Path(path).name
-                parent = self._relative_parent(Path(path))
+                parent = self._display_parent(Path(path), item.get("root"))
                 left_content: List[dict] = [
                     {
                         "component": "div",
@@ -1136,9 +1221,17 @@ class DelayedUpload115(_PluginBase):
                 )
 
         # 页脚：折叠的当前配置
-        config_rows = [
-            ("监控目录", self._monitor_dir),
-            ("115 目标文件夹", self._target_folder),
+        if len(self._mappings) == 1:
+            config_rows = [
+                ("监控目录", self._mappings[0]["local"]),
+                ("115 目标文件夹", self._mappings[0]["target"]),
+            ]
+        else:
+            config_rows = [
+                (f"目录映射 {index}", f"{mapping['local']} → {mapping['target']}")
+                for index, mapping in enumerate(self._mappings, 1)
+            ]
+        config_rows += [
             ("延迟上传", f"{self._delay_minutes} 分钟"),
             ("稳定等待", f"{self._stable_seconds} 秒"),
             ("扫描间隔", f"{self._scan_interval_minutes} 分钟"),
@@ -1629,21 +1722,90 @@ class DelayedUpload115(_PluginBase):
             ],
         }
 
-    def _load_state(self, monitor_dir: str) -> Dict[str, Any]:
+    def _mapping_for_root(self, root: Optional[str]) -> Optional[Dict[str, str]]:
         """
-        读取持久化状态；监控目录变化时重建状态（保留空历史）。
+        根据本地监控根目录查找对应的目录映射。
 
-        :param monitor_dir: 当前配置的监控目录
+        :param root: 本地监控目录
+        :return: 目录映射字典；未找到返回 None
+        """
+        if not root:
+            return None
+        for mapping in self._mappings:
+            if mapping["local"] == root:
+                return mapping
+        return None
+
+    def _root_for_path(self, path: Any) -> Optional[str]:
+        """
+        找出文件所属的最具体（路径最长）的本地监控根目录。
+
+        :param path: 文件路径
+        :return: 匹配到的本地监控目录；不在任何监控目录内返回 None
+        """
+        try:
+            candidate = Path(str(path))
+        except (TypeError, ValueError):
+            return None
+        best: Optional[str] = None
+        for mapping in self._mappings:
+            root = mapping["local"]
+            try:
+                candidate.relative_to(Path(root))
+            except (ValueError, TypeError):
+                continue
+            if best is None or len(root) > len(best):
+                best = root
+        return best
+
+    def _mapping_for_path(self, path: Any) -> Optional[Dict[str, str]]:
+        """
+        查找文件路径对应的目录映射。
+
+        :param path: 文件路径
+        :return: 目录映射字典；未找到返回 None
+        """
+        return self._mapping_for_root(self._root_for_path(path))
+
+    def _display_parent(
+        self,
+        file_path: Path,
+        root: Optional[str] = None,
+        rel_parent: Optional[str] = None,
+    ) -> str:
+        """
+        构造队列/失败列表展示用的父路径：单目录显示相对子目录，
+        多目录时附带监控目录名以便区分来源。
+
+        :param file_path: 文件路径
+        :param root: 所属监控目录（可选）
+        :param rel_parent: 已知的相对父目录（可选）
+        :return: 展示用父路径文本
+        """
+        root_str = root or self._root_for_path(str(file_path)) or ""
+        rel = rel_parent if rel_parent is not None else self._relative_parent(
+            file_path, root_str or None
+        )
+        if not root_str or len(self._mappings) <= 1:
+            return rel
+        base = Path(root_str).name or root_str
+        return f"{base}/{rel}" if rel else base
+
+    def _load_state(self) -> Dict[str, Any]:
+        """
+        读取持久化状态；旧版单目录状态迁移为按监控根目录记录基线。
+
         :return: 状态字典
         """
         raw = self.get_data(_STATE_KEY)
         state: Dict[str, Any]
-        if isinstance(raw, dict) and raw.get("monitor_dir") == monitor_dir:
+        if isinstance(raw, dict):
             state = raw
         else:
             state = {
-                "monitor_dir": monitor_dir,
+                "monitor_dir": "",
                 "baseline_done": False,
+                "baselines": {},
                 "watching": {},
                 "pending": {},
                 "processed": {},
@@ -1653,6 +1815,14 @@ class DelayedUpload115(_PluginBase):
                 "last_error": "",
                 "current": None,
             }
+        roots = [mapping["local"] for mapping in self._mappings]
+        baselines = state.get("baselines")
+        if not isinstance(baselines, dict):
+            baselines = {}
+            old_dir = _normalize_local_dir(state.get("monitor_dir"))
+            if old_dir and state.get("baseline_done") is True and old_dir in roots:
+                baselines[old_dir] = True
+        state["baselines"] = {root: bool(baselines.get(root)) for root in roots}
         for key, default in (
             ("watching", {}),
             ("pending", {}),
@@ -1663,7 +1833,8 @@ class DelayedUpload115(_PluginBase):
             ("last_error", ""),
         ):
             state.setdefault(key, default)
-        state.setdefault("baseline_done", False)
+        state["monitor_dir"] = roots[0] if roots else ""
+        state["baseline_done"] = bool(roots) and all(state["baselines"].values())
         # 上次中断的上传不可能仍在进行，重建实例时清空
         state["current"] = None
         return state
@@ -1697,63 +1868,109 @@ class DelayedUpload115(_PluginBase):
 
     def _scan_once(self, now: float) -> None:
         """
-        执行一轮扫描：发现新文件、推进稳定/延迟状态、上传到期文件并持久化状态。
+        执行一轮扫描：按目录映射发现新文件、推进稳定/延迟状态、上传到期文件并持久化状态。
 
         :param now: 当前时间戳（秒），便于测试注入
         """
         state = self._state
         if not isinstance(state, dict):
             return
-        root = Path(self._monitor_dir)
-        if not root.is_absolute():
-            state["last_error"] = "监控目录必须是容器内绝对路径"
-            self.save_data(_STATE_KEY, state)
-            return
-        if not root.is_dir():
-            state["last_error"] = f"监控目录不存在或不可访问: {root}"
+        mappings = self._mappings
+        if not mappings:
+            state["last_error"] = "尚未配置目录映射"
             self.save_data(_STATE_KEY, state)
             return
 
-        files = self._list_files(root)
+        errors: List[str] = []
+        valid_roots: List[str] = []
+        unavailable_roots: List[str] = []
+        # path -> {size, mtime, rel_parent, root}；嵌套目录取最具体的监控根目录
+        files: Dict[str, Dict[str, Any]] = {}
+        for mapping in mappings:
+            root_str = mapping["local"]
+            root = Path(root_str)
+            if not root.is_absolute():
+                errors.append(f"监控目录必须是容器内绝对路径: {root_str}")
+                unavailable_roots.append(root_str)
+                continue
+            if not root.is_dir():
+                errors.append(f"监控目录不存在或不可访问: {root}")
+                unavailable_roots.append(root_str)
+                continue
+            valid_roots.append(root_str)
+            for path, info in self._list_files(root).items():
+                existing = files.get(path)
+                if existing is None or len(root_str) > len(str(existing.get("root") or "")):
+                    files[path] = {
+                        "size": info["size"],
+                        "mtime": info["mtime"],
+                        "rel_parent": info["rel_parent"],
+                        "root": root_str,
+                    }
 
-        # 首次扫描：如不处理既有文件，则把当前文件记为基线并返回
-        if not state.get("baseline_done"):
-            if not self._upload_existing:
-                for path, info in files.items():
-                    state["processed"][path] = _fingerprint(info["size"], info["mtime"])
-                state["baseline_done"] = True
-                state["last_scan"] = now
-                state["last_error"] = ""
-                self.save_data(_STATE_KEY, state)
-                logger.info(
-                    f"【115延迟上传】已建立初始基线，忽略目录中已有 {len(files)} 个文件；"
-                    f"之后新增或变化的文件将延迟上传"
-                )
-                return
-            state["baseline_done"] = True
+        if not valid_roots:
+            state["last_error"] = "；".join(errors) if errors else "没有可用的监控目录"
+            state["baseline_done"] = False
+            state["last_scan"] = now
+            self.save_data(_STATE_KEY, state)
+            return
 
         processed: Dict[str, str] = state["processed"]
         watching: Dict[str, Dict[str, Any]] = state["watching"]
         pending: Dict[str, Dict[str, Any]] = state["pending"]
         failed: Dict[str, Dict[str, Any]] = state["failed"]
+        baselines: Dict[str, bool] = state["baselines"]
 
-        # 清理已不存在的文件记录
+        def _under_unavailable(path: str) -> bool:
+            for root_str in unavailable_roots:
+                try:
+                    Path(path).relative_to(Path(root_str))
+                    return True
+                except (ValueError, TypeError):
+                    continue
+            return False
+
+        # 清理已不存在的文件记录（暂时不可访问的监控目录保留其记录）
         for path in list(processed):
-            if path not in files:
+            if path not in files and not _under_unavailable(path):
                 processed.pop(path, None)
         for path in list(watching):
-            if path not in files:
+            if path not in files and not _under_unavailable(path):
                 watching.pop(path, None)
         for path in list(pending):
-            if path not in files:
+            if path not in files and not _under_unavailable(path):
                 pending.pop(path, None)
                 logger.info(f"【115延迟上传】文件已不存在，移出待上传队列: {path}")
         for path in list(failed):
-            if path not in files:
+            if path not in files and not _under_unavailable(path):
                 failed.pop(path, None)
+
+        # 每个监控根目录独立建立基线（新增目录时只对它做基线处理）
+        baseline_skipped = set()
+        for root_str in valid_roots:
+            if baselines.get(root_str):
+                continue
+            if not self._upload_existing:
+                count = 0
+                for path, info in files.items():
+                    if info["root"] == root_str:
+                        processed[path] = _fingerprint(info["size"], info["mtime"])
+                        count += 1
+                baselines[root_str] = True
+                baseline_skipped.add(root_str)
+                logger.info(
+                    f"【115延迟上传】已建立初始基线（{root_str}），忽略目录中已有 {count} 个文件；"
+                    f"之后新增或变化的文件将延迟上传"
+                )
+            else:
+                baselines[root_str] = True
+        state["baseline_done"] = all(baselines.get(item["local"]) for item in mappings)
 
         delay_seconds = self._delay_minutes * 60
         for path, info in files.items():
+            root_str = info["root"]
+            if root_str in baseline_skipped:
+                continue
             size = info["size"]
             mtime = info["mtime"]
             rel_parent = info["rel_parent"]
@@ -1775,17 +1992,28 @@ class DelayedUpload115(_PluginBase):
                         size=size,
                         mtime=mtime,
                         rel_parent=rel_parent,
+                        root=root_str,
                         due_at=now + delay_seconds,
                         last_error="",
                     )
+                else:
+                    # 映射调整（如新增嵌套映射）时同步最新归属
+                    item["rel_parent"] = rel_parent
+                    item["root"] = root_str
                 continue
 
             if path in watching:
                 watch = watching[path]
                 if _fingerprint(watch.get("size"), watch.get("mtime")) != fingerprint:
                     # 大小或修改时间变化，重新开始稳定观察
-                    watching[path] = {"size": size, "mtime": mtime, "first_seen": now}
+                    watching[path] = {
+                        "size": size,
+                        "mtime": mtime,
+                        "root": root_str,
+                        "first_seen": now,
+                    }
                     continue
+                watch["root"] = root_str
                 stable_since = max(float(mtime), float(watch.get("first_seen") or now))
                 if now - stable_since < self._stable_seconds:
                     continue
@@ -1794,26 +2022,37 @@ class DelayedUpload115(_PluginBase):
                     "size": size,
                     "mtime": mtime,
                     "rel_parent": rel_parent,
+                    "root": root_str,
                     "due_at": now + delay_seconds,
                     "attempts": 0,
                     "last_error": "",
                 }
                 logger.info(
-                    f"【115延迟上传】发现新文件 {Path(path).name}，将在 {self._delay_minutes} 分钟后上传"
+                    f"【115延迟上传】发现新文件 {Path(path).name}（{root_str}），"
+                    f"将在 {self._delay_minutes} 分钟后上传"
                 )
             else:
-                watching[path] = {"size": size, "mtime": mtime, "first_seen": now}
+                watching[path] = {
+                    "size": size,
+                    "mtime": mtime,
+                    "root": root_str,
+                    "first_seen": now,
+                }
 
-        # 处理到期的待上传文件
+        # 处理到期的待上传文件（跳过暂时不可访问目录中的条目）
         due_paths = sorted(
-            (path for path, item in pending.items() if float(item.get("due_at", 0)) <= now),
+            (
+                path
+                for path, item in pending.items()
+                if path in files and float(item.get("due_at", 0)) <= now
+            ),
             key=lambda path: float(pending[path].get("due_at", 0)),
         )
         for path in due_paths[:_MAX_UPLOADS_PER_SCAN]:
             self._process_upload(path, pending[path], state, now)
 
         state["last_scan"] = now
-        state["last_error"] = ""
+        state["last_error"] = "；".join(errors)
         self.save_data(_STATE_KEY, state)
 
     def _list_files(self, root: Path) -> Dict[str, Dict[str, Any]]:
@@ -1821,7 +2060,7 @@ class DelayedUpload115(_PluginBase):
         递归列出监控目录下的可处理文件（忽略隐藏文件、系统目录与下载临时后缀）。
 
         :param root: 监控目录
-        :return: 绝对路径字符串 → {size, mtime, rel_parent} 映射
+        :return: 绝对路径字符串 → {size, mtime, rel_parent} 映射（相对路径基于 root）
         """
         files: Dict[str, Dict[str, Any]] = {}
         for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
@@ -1844,23 +2083,30 @@ class DelayedUpload115(_PluginBase):
                     stat = file_path.stat()
                 except OSError:
                     continue
-                rel = self._relative_parent(file_path)
+                try:
+                    rel = file_path.parent.relative_to(root)
+                except (ValueError, TypeError):
+                    rel = Path(".")
                 files[str(file_path)] = {
                     "size": stat.st_size,
                     "mtime": stat.st_mtime,
-                    "rel_parent": rel,
+                    "rel_parent": "" if rel == Path(".") else rel.as_posix(),
                 }
         return files
 
-    def _relative_parent(self, file_path: Path) -> str:
+    def _relative_parent(self, file_path: Path, root: Optional[str] = None) -> str:
         """
-        计算文件相对于监控目录的父目录（POSIX 格式，顶层文件为空字符串）。
+        计算文件相对于所属监控目录的父目录（POSIX 格式，顶层文件为空字符串）。
 
         :param file_path: 文件绝对路径
+        :param root: 所属监控目录；为空时按当前映射自动匹配
         :return: 相对父目录；不在监控目录内时为空字符串
         """
+        root_str = root or self._root_for_path(str(file_path)) or self._monitor_dir
+        if not root_str:
+            return ""
         try:
-            rel = file_path.parent.relative_to(Path(self._monitor_dir))
+            rel = file_path.parent.relative_to(Path(root_str))
         except (ValueError, TypeError):
             return ""
         return "" if rel == Path(".") else rel.as_posix()
@@ -1894,11 +2140,25 @@ class DelayedUpload115(_PluginBase):
             logger.info(f"【115延迟上传】{local_path.name} 在等待期间发生变化，重新计算延迟")
             return
 
-        rel_parent = self._relative_parent(local_path)
-        state["current"] = {"path": path, "name": local_path.name, "started": now}
+        root_str = str(item.get("root") or self._root_for_path(path) or "")
+        rel_parent = (
+            str(item.get("rel_parent"))
+            if item.get("rel_parent") is not None
+            else self._relative_parent(local_path, root_str or None)
+        )
+        mapping = self._mapping_for_root(root_str) or self._mapping_for_path(path)
+        target_folder = mapping["target"] if mapping else self._target_folder
+        state["current"] = {
+            "path": path,
+            "name": local_path.name,
+            "started": now,
+            "root": root_str,
+            "rel_parent": rel_parent,
+            "target": target_folder,
+        }
         self.save_data(_STATE_KEY, state)
 
-        status, message = self._upload_to_115(local_path, rel_parent)
+        status, message = self._upload_to_115(local_path, rel_parent, target_folder)
         state["current"] = None
 
         entry: Dict[str, Any] = {
@@ -1916,7 +2176,7 @@ class DelayedUpload115(_PluginBase):
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】上传成功: {local_path.name} -> {message}")
             if self._delete_after_upload:
-                self._delete_local_file(local_path, state)
+                self._delete_local_file(local_path, state, root_str or None)
         elif status == "skipped":
             state["processed"][path] = fingerprint
             state["pending"].pop(path, None)
@@ -1934,6 +2194,7 @@ class DelayedUpload115(_PluginBase):
                 "time": now,
                 "size": stat.st_size,
                 "mtime": stat.st_mtime,
+                "root": root_str,
             }
             self._record_history(state, entry)
             logger.error(f"【115延迟上传】{local_path.name} 上传结果不确定: {message}")
@@ -1951,6 +2212,7 @@ class DelayedUpload115(_PluginBase):
                     "time": now,
                     "size": stat.st_size,
                     "mtime": stat.st_mtime,
+                    "root": root_str,
                 }
                 logger.error(
                     f"【115延迟上传】{local_path.name} 上传失败已达上限（共尝试 {attempts} 次）: {message}"
@@ -1964,12 +2226,15 @@ class DelayedUpload115(_PluginBase):
                 )
         self.save_data(_STATE_KEY, state)
 
-    def _upload_to_115(self, local_path: Path, rel_parent: str) -> Tuple[str, str]:
+    def _upload_to_115(
+        self, local_path: Path, rel_parent: str, target_folder: Optional[str] = None
+    ) -> Tuple[str, str]:
         """
-        将本地文件上传到 115 目标目录（按配置拼接相对子目录）。
+        将本地文件上传到对应的 115 目标目录（按配置拼接相对子目录）。
 
         :param local_path: 本地文件路径
         :param rel_parent: 相对于监控目录的父目录（POSIX 字符串）
+        :param target_folder: 该文件监控目录对应的 115 目标文件夹；为空时回退全局配置
         :return: (状态, 说明)；状态为 uploaded / skipped / failed / uncertain
         """
         try:
@@ -1982,7 +2247,7 @@ class DelayedUpload115(_PluginBase):
         except Exception as err:  # pylint: disable=broad-except
             return "failed", f"115 授权检查失败: {err}"
 
-        folder = PurePosixPath(self._target_folder)
+        folder = PurePosixPath(target_folder or self._target_folder)
         if self._keep_structure and rel_parent:
             folder = folder / rel_parent
         folder_str = folder.as_posix()
@@ -2018,12 +2283,15 @@ class DelayedUpload115(_PluginBase):
             return "failed", "115 上传返回空结果"
         return "uploaded", remote_path.as_posix()
 
-    def _delete_local_file(self, local_path: Path, state: Dict[str, Any]) -> None:
+    def _delete_local_file(
+        self, local_path: Path, state: Dict[str, Any], root: Optional[str] = None
+    ) -> None:
         """
         上传成功后删除源文件并逐级清理空的子目录（不删除监控根目录）。
 
         :param local_path: 已上传的本地文件路径
         :param state: 插件状态字典（清理已删除文件的处理记录）
+        :param root: 文件所属监控根目录；为空时按当前映射自动匹配
         """
         try:
             local_path.unlink()
@@ -2032,9 +2300,12 @@ class DelayedUpload115(_PluginBase):
             return
         state["processed"].pop(str(local_path), None)
 
-        root = Path(self._monitor_dir)
+        root_str = root or self._root_for_path(str(local_path)) or self._monitor_dir
+        if not root_str:
+            return
+        root_path = Path(root_str)
         parent = local_path.parent
-        while parent != root and root in parent.parents:
+        while parent != root_path and root_path in parent.parents:
             try:
                 parent.rmdir()
             except OSError:
