@@ -557,7 +557,7 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
         "观察中": "warning",
         "失败": "error",
     }
-    # 计数为 0 时（tone 为 None）卡片使用中性灰强调色，不能回落到蓝色 info
+    # 辅助函数在未传 tone 时使用中性灰兜底
     neutral = mod.DelayedUpload115._metric_cell(
         "失败", 0, "处理后自动重新排队", None, "mdi-alert-circle-outline"
     )
@@ -598,3 +598,42 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
     assert not any(node.get("component") == "VAlert" for node in _walk_nodes(page))
     assert sum(1 for node in _walk_nodes(page) if node.get("component") == "VCard") == 1
     assert any(node.get("component") == "VExpansionPanels" for node in _walk_nodes(page))
+
+
+def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
+    """计数为 0 时四张概览卡仍保持各自语义色（成功绿、待上传蓝、观察中黄、失败红）。"""
+    plugin, _ = plugin_factory(FakeU115())
+    now = time.time()
+    plugin.save_data(
+        "state",
+        {
+            "monitor_dir": str(tmp_path),
+            "baseline_done": True,
+            "watching": {},
+            "pending": {},
+            "failed": {},
+            "processed": {},
+            "history": [],
+            "last_scan": now,
+            "last_error": "",
+            "current": None,
+        },
+    )
+    page = plugin.get_page()
+    accents = {}
+    for node in _walk_nodes(page):
+        props = node.get("props") or {}
+        style = props.get("style") or ""
+        if (
+            node.get("component") == "div"
+            and "app-card-shell app-card-colorful" in (props.get("class") or "")
+            and "--app-card-accent-rgb:" in style
+        ):
+            texts = [text for text in _texts(node) if not text.startswith("mdi-")]
+            accents[texts[0]] = style.split("--app-card-accent-rgb: var(--v-theme-")[1].split(")")[0]
+    assert accents == {
+        "今日成功": "success",
+        "待上传": "info",
+        "观察中": "warning",
+        "失败": "error",
+    }
