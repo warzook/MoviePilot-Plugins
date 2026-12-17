@@ -307,7 +307,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.1.5"
+    plugin_version = "0.1.6"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -713,6 +713,13 @@ class DelayedUpload115(_PluginBase):
             self._metric_strip(
                 [
                     self._metric_cell(
+                        "今日成功",
+                        today_uploaded,
+                        "按最近记录统计",
+                        "success" if today_uploaded else None,
+                        "mdi-check-circle-outline",
+                    ),
+                    self._metric_cell(
                         "待上传",
                         len(pending),
                         pending_note,
@@ -732,13 +739,6 @@ class DelayedUpload115(_PluginBase):
                         "处理后自动重新排队",
                         "error" if failed else None,
                         "mdi-alert-circle-outline",
-                    ),
-                    self._metric_cell(
-                        "今日成功",
-                        today_uploaded,
-                        "按最近记录统计",
-                        "success" if today_uploaded else None,
-                        "mdi-check-circle-outline",
                     ),
                 ]
             )

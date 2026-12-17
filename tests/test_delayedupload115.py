@@ -548,12 +548,14 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
             texts = [text for text in _texts(node) if not text.startswith("mdi-")]
             metrics[texts[0]] = texts[1]
             accents[texts[0]] = style.split("--app-card-accent-rgb: var(--v-theme-")[1].split(")")[0]
-    assert metrics == {"待上传": "2", "观察中": "1", "失败": "1", "今日成功": "1"}
+    assert metrics == {"今日成功": "1", "待上传": "2", "观察中": "1", "失败": "1"}
+    # 概览卡片顺序：今日成功固定在最左侧
+    assert list(metrics) == ["今日成功", "待上传", "观察中", "失败"]
     assert accents == {
+        "今日成功": "success",
         "待上传": "info",
         "观察中": "warning",
         "失败": "error",
-        "今日成功": "success",
     }
     # 计数为 0 时（tone 为 None）卡片使用中性灰强调色，不能回落到蓝色 info
     neutral = mod.DelayedUpload115._metric_cell(
