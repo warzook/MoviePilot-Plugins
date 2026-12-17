@@ -379,7 +379,12 @@ def test_service_registration_and_form(plugin_factory, tmp_path):
 
     page = plugin.get_page()
     assert isinstance(page, list)
-    assert any(item.get("component") == "VAlert" for item in page)
+    assert len(page) == 1
+    assert page[0]["component"] == "VCard"
+    assert page[0]["props"]["variant"] == "outlined"
+    empty_serialized = json.dumps(page, ensure_ascii=False)
+    assert "暂无待上传文件" in empty_serialized
+    assert "1px dashed" in empty_serialized
 
     plugin.init_plugin({"enabled": False})
     assert plugin.get_service() == []
@@ -519,40 +524,52 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
     plugin.save_data("state", state)
     page = plugin.get_page()
 
-    # 指标卡：待上传 / 观察中 / 失败 / 今日成功
+    # 概览统计卡片：待上传 / 观察中 / 失败 / 今日成功（复用宿主卡片壳与语义强调色）
     metrics = {}
     for node in _walk_nodes(page):
-        if node.get("component") == "VCard" and (node.get("props") or {}).get("class") == "h-100":
-            texts = list(_texts(node))
+        props = node.get("props") or {}
+        style = props.get("style") or ""
+        if (
+            node.get("component") == "div"
+            and "app-card-shell app-card-colorful" in (props.get("class") or "")
+            and "--app-card-accent-rgb:" in style
+        ):
+            texts = [text for text in _texts(node) if not text.startswith("mdi-")]
             metrics[texts[0]] = texts[1]
     assert metrics == {"待上传": "2", "观察中": "1", "失败": "1", "今日成功": "1"}
 
-    # 语义状态标签
-    chip_texts = [
-        node.get("text")
-        for node in _walk_nodes(page)
-        if node.get("component") == "VChip"
-    ]
-    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败"} <= set(chip_texts)
+    # 状态胶囊：单层标签文本，颜色使用宿主语义变量
+    pill_styles = {}
+    for node in _walk_nodes(page):
+        style = (node.get("props") or {}).get("style") or ""
+        if node.get("component") == "span" and "border-radius:999px" in style:
+            texts = list(_texts(node))
+            if texts:
+                pill_styles[texts[0]] = style
+    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败", "监控中"} <= set(pill_styles)
+    assert "--v-theme-info" in pill_styles["延迟等待"]
+    assert "--v-theme-warning" in pill_styles["重试中"]
+    assert "--v-theme-success" in pill_styles["上传成功"]
+    assert "--v-theme-error" in pill_styles["失败"]
 
-    # 队列表头合并为 5 列
+    # 队列表头缩为 5 列
     headers = [
         node.get("text")
         for node in _walk_nodes(page)
         if node.get("component") == "th" and (node.get("props") or {}).get("scope") == "col"
     ]
-    assert headers[:5] == ["状态", "文件", "大小", "预计上传", "重试次数"]
+    assert headers[:5] == ["状态", "文件", "大小", "预计上传", "重试"]
 
     serialized = json.dumps(page, ensure_ascii=False)
-    assert "正在上传" in serialized and "big.mkv" in serialized and "已用时" in serialized
+    assert "正在上传至" in serialized and "big.mkv" in serialized and "已用时" in serialized
     assert "处理建议" in serialized
-    assert "当前配置" in serialized
+    assert "当前配置（8 项）" in serialized
     # 历史记录标题注明条数与保留上限
     assert "共 2 条" in serialized and f"最多保留 {mod._HISTORY_LIMIT} 条" in serialized
-    # 配置摘要已折叠到展开面板，不再占据顶部信息条
-    top_components = [item.get("component") for item in page]
-    assert top_components[-1] == "VExpansionPanels"
-    assert not any(
-        item.get("component") == "VAlert" and "115 目标目录" in str((item.get("props") or {}).get("text"))
-        for item in page
-    )
+
+    # 单面板布局：唯一外层卡片、无 VAlert 与卡片嵌套，配置摘要折叠在页脚
+    assert len(page) == 1 and page[0]["component"] == "VCard"
+    assert page[0]["props"]["variant"] == "outlined"
+    assert not any(node.get("component") == "VAlert" for node in _walk_nodes(page))
+    assert sum(1 for node in _walk_nodes(page) if node.get("component") == "VCard") == 1
+    assert any(node.get("component") == "VExpansionPanels" for node in _walk_nodes(page))

@@ -177,6 +177,22 @@ def _format_time(timestamp: Any) -> str:
     return time.strftime("%m-%d %H:%M:%S", time.localtime(value))
 
 
+def _format_short_time(timestamp: Any) -> str:
+    """
+    格式化 Unix 时间戳为不含秒的本地时间文本（用于紧凑列表）。
+
+    :param timestamp: Unix 时间戳（秒）
+    :return: 时间文本；无效时间返回 -
+    """
+    try:
+        value = float(timestamp)
+    except (TypeError, ValueError):
+        return "-"
+    if value <= 0:
+        return "-"
+    return time.strftime("%m-%d %H:%M", time.localtime(value))
+
+
 def _format_duration(seconds: Any) -> str:
     """
     将秒数格式化为易读的耗时文本。
@@ -214,25 +230,43 @@ def _same_local_day(timestamp: Any, now: float) -> bool:
     )
 
 
+_HAIRLINE = "rgba(var(--v-border-color), var(--v-border-opacity))"
+_MUTED_BG = "rgba(var(--v-theme-on-surface), 0.05)"
+_MUTED_TEXT = "rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity))"
+_TH_STYLE = (
+    f"font-size:11px;font-weight:400;text-align:left;white-space:nowrap;"
+    f"color:{_MUTED_TEXT};padding:0 12px 8px 0;"
+    f"border-bottom:0.5px solid {_HAIRLINE};background:transparent;"
+)
+_TD_STYLE = (
+    f"font-size:12px;padding:10px 12px 10px 0;"
+    f"border-bottom:0.5px solid {_HAIRLINE};vertical-align:top;"
+)
+
+
 def _form_section_title(title: str, first: bool = False) -> dict:
     """
-    构造配置表单的分组标题行。
+    构造配置表单的分组标题行（细分隔线 + 留白）。
 
     :param title: 分组标题文本
     :param first: 是否为第一个分组（避免多余的上边距）
     :return: Vuetify 组件字典
     """
+    margin = "0" if first else "20px"
     return {
         "component": "VRow",
-        "props": {"class": "" if first else "mt-2"},
+        "props": {"style": f"margin-top:{margin};margin-bottom:4px;"},
         "content": [
             {
                 "component": "VCol",
-                "props": {"cols": 12, "class": "pb-0"},
+                "props": {
+                    "cols": 12,
+                    "style": f"padding:0 0 8px;border-bottom:0.5px solid {_HAIRLINE};",
+                },
                 "content": [
                     {
                         "component": "VLabel",
-                        "props": {"class": "text-subtitle-2 text-medium-emphasis"},
+                        "props": {"class": "text-subtitle-2 font-weight-medium"},
                         "text": title,
                     }
                 ],
@@ -252,7 +286,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.1.2"
+    plugin_version = "0.1.3"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -537,17 +571,17 @@ class DelayedUpload115(_PluginBase):
                                     "props": {"cols": 12},
                                     "content": [
                                         {
-                                            "component": "VAlert",
+                                            "component": "div",
                                             "props": {
-                                                "type": "info",
-                                                "variant": "tonal",
-                                                "text": (
-                                                    "工作方式：定时扫描监控目录，文件稳定后延迟指定时间，按"
-                                                    "「目标路径/子目录/文件名」上传到 115（同名跳过）。"
-                                                    "依赖系统设置中已登录的 115 存储；"
-                                                    "失败自动重试 3 次，超过上限的文件会在插件页列出，替换文件后可重新触发。"
-                                                ),
+                                                "class": "text-caption text-medium-emphasis",
+                                                "style": "line-height:1.6;",
                                             },
+                                            "text": (
+                                                "工作方式：定时扫描监控目录，文件稳定后延迟指定时间，按"
+                                                "「目标路径/子目录/文件名」上传到 115（同名跳过）。"
+                                                "依赖系统设置中已登录的 115 存储；"
+                                                "失败自动重试 3 次，超过上限的文件会在插件页列出，替换文件后可重新触发。"
+                                            ),
                                         }
                                     ],
                                 }
@@ -571,7 +605,8 @@ class DelayedUpload115(_PluginBase):
 
     def get_page(self) -> Optional[List[dict]]:
         """
-        返回插件详情页：状态概览、正在上传、队列、失败文件、最近记录与配置摘要。
+        返回插件详情页（轻量单面板布局）：状态条、概览指标带、正在上传、
+        待上传队列、失败文件、最近记录与页脚折叠配置摘要。
 
         :return: Vuetify 页面结构
         """
@@ -593,159 +628,251 @@ class DelayedUpload115(_PluginBase):
         current = state.get("current")
 
         content: List[dict] = []
+
+        # 顶部：插件名 + 运行状态胶囊
         if state.get("last_error"):
-            content.append(self._alert(f"最近错误：{state.get('last_error')}", "warning", margin=False))
-
-        if isinstance(current, dict) and current.get("path"):
-            started = float(current.get("started") or now)
-            content.append(
-                {
-                    "component": "VAlert",
-                    "props": {
-                        "type": "info",
-                        "variant": "tonal",
-                        "title": "正在上传",
-                        "class": "mt-3" if content else "",
-                    },
-                    "content": [
-                        {
-                            "component": "div",
-                            "props": {"class": "text-body-2 text-break"},
-                            "text": str(current.get("name") or ""),
-                        },
-                        {
-                            "component": "div",
-                            "props": {"class": "text-caption text-medium-emphasis"},
-                            "text": (
-                                f"开始于 {_format_time(started)} · "
-                                f"已用时 {_format_duration(now - started)}"
-                            ),
-                        },
-                        {
-                            "component": "VProgressLinear",
-                            "props": {
-                                "indeterminate": True,
-                                "color": "info",
-                                "height": 4,
-                                "rounded": True,
-                                "class": "mt-2",
-                            },
-                        },
-                    ],
-                }
-            )
-
-        if state.get("baseline_done") is not True:
-            content.append(
-                self._alert("尚未建立初始文件基线，等待首次扫描。", "info", margin=bool(content))
-            )
-
-        # 概览标题与最后扫描时间
+            status_pill = self._pill("最近异常", "warning")
+        elif state.get("baseline_done") is not True:
+            status_pill = self._pill("等待首次扫描", "info")
+        else:
+            status_pill = self._pill("监控中", "success")
         content.append(
             {
-                "component": "VRow",
-                "props": {"align": "center", "class": "mt-3"},
+                "component": "div",
+                "props": {"style": "display:flex;align-items:center;gap:10px;"},
                 "content": [
                     {
-                        "component": "VCol",
-                        "props": {"cols": 12, "sm": 6},
-                        "content": [
-                            {
-                                "component": "VLabel",
-                                "props": {"class": "text-subtitle-1 font-weight-medium"},
-                                "text": "运行概览",
-                            }
-                        ],
+                        "component": "div",
+                        "props": {"style": "flex:1;min-width:0;font-size:15px;font-weight:500;"},
+                        "text": self.plugin_name,
+                    },
+                    status_pill,
+                ],
+            }
+        )
+
+        if state.get("last_error"):
+            content.append(self._notice(f"最近错误：{state.get('last_error')}", "error"))
+        if state.get("baseline_done") is not True:
+            content.append(self._notice("尚未建立初始文件基线，等待首次扫描。", "info"))
+
+        # 运行概览标题与最后扫描时间
+        content.append(
+            {
+                "component": "div",
+                "props": {"style": "display:flex;align-items:baseline;gap:10px;margin-top:18px;"},
+                "content": [
+                    {
+                        "component": "div",
+                        "props": {"style": "font-size:13px;font-weight:500;"},
+                        "text": "运行概览",
                     },
                     {
-                        "component": "VCol",
-                        "props": {
-                            "cols": 12,
-                            "sm": 6,
-                            "class": "text-caption text-medium-emphasis text-sm-right",
-                        },
-                        "text": f"最后扫描：{_format_time(state.get('last_scan'))}",
+                        "component": "div",
+                        "props": {"style": f"margin-left:auto;font-size:11px;color:{_MUTED_TEXT};"},
+                        "text": f"最后扫描 {_format_time(state.get('last_scan'))}",
                     },
                 ],
             }
         )
 
+        pending_note = "暂无等待任务"
+        if pending:
+            earliest = min(float(item.get("due_at", 0)) for item in pending.values()) - now
+            if earliest <= 0:
+                pending_note = "已到期，等待下一轮扫描"
+            else:
+                pending_note = f"最早约 {max(1, int((earliest + 59) // 60))} 分钟后"
         today_uploaded = sum(
             1
             for entry in history
             if entry.get("action") == "uploaded" and _same_local_day(entry.get("time"), now)
         )
         content.append(
-            {
-                "component": "VRow",
-                "props": {"class": "mt-1"},
-                "content": [
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 6, "md": 3, "class": "py-1"},
-                        "content": [
-                            self._metric_card("待上传", len(pending), "primary" if pending else None)
-                        ],
-                    },
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 6, "md": 3, "class": "py-1"},
-                        "content": [self._metric_card("观察中", len(watching))],
-                    },
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 6, "md": 3, "class": "py-1"},
-                        "content": [
-                            self._metric_card(
-                                "失败", len(failed), "error" if failed else None
-                            )
-                        ],
-                    },
-                    {
-                        "component": "VCol",
-                        "props": {"cols": 6, "md": 3, "class": "py-1"},
-                        "content": [
-                            self._metric_card(
-                                "今日成功",
-                                today_uploaded,
-                                "success" if today_uploaded else None,
-                            )
-                        ],
-                    },
-                ],
-            }
+            self._metric_strip(
+                [
+                    self._metric_cell(
+                        "待上传",
+                        len(pending),
+                        pending_note,
+                        "info",
+                        "mdi-cloud-upload-outline",
+                    ),
+                    self._metric_cell(
+                        "观察中",
+                        len(watching),
+                        "等待大小与时间稳定",
+                        "warning",
+                        "mdi-file-eye-outline",
+                    ),
+                    self._metric_cell(
+                        "失败",
+                        len(failed),
+                        "处理后自动重新排队",
+                        "error" if failed else None,
+                        "mdi-alert-circle-outline",
+                    ),
+                    self._metric_cell(
+                        "今日成功",
+                        today_uploaded,
+                        "按最近记录统计",
+                        "success" if today_uploaded else None,
+                        "mdi-check-circle-outline",
+                    ),
+                ]
+            )
         )
 
+        # 正在上传提示条
+        if isinstance(current, dict) and current.get("path"):
+            started = float(current.get("started") or now)
+            current_path = Path(str(current.get("path")))
+            rel_parent = self._relative_parent(current_path)
+            dest_folder = PurePosixPath(self._target_folder)
+            if self._keep_structure and rel_parent:
+                dest_folder = dest_folder / rel_parent
+            dest_path = (dest_folder / current_path.name).as_posix()
+            content.append(
+                {
+                    "component": "div",
+                    "props": {
+                        "style": (
+                            f"margin-top:14px;border:0.5px solid {_HAIRLINE};"
+                            "border-radius:12px;padding:12px 14px;"
+                            "display:flex;gap:12px;align-items:stretch;"
+                        )
+                    },
+                    "content": [
+                        {
+                            "component": "div",
+                            "props": {
+                                "style": (
+                                    "width:3px;flex:none;border-radius:2px;"
+                                    "background:rgb(var(--v-theme-info));"
+                                )
+                            },
+                        },
+                        {
+                            "component": "div",
+                            "props": {"style": "flex:1;min-width:0;"},
+                            "content": [
+                                {
+                                    "component": "div",
+                                    "props": {
+                                        "style": "display:flex;align-items:center;gap:10px;"
+                                    },
+                                    "content": [
+                                        {
+                                            "component": "VIcon",
+                                            "props": {
+                                                "size": 18,
+                                                "color": "info",
+                                                "style": "flex:none;",
+                                            },
+                                            "text": "mdi-cloud-upload-outline",
+                                        },
+                                        {
+                                            "component": "div",
+                                            "props": {"style": "flex:1;min-width:0;"},
+                                            "content": [
+                                                {
+                                                    "component": "div",
+                                                    "props": {
+                                                        "title": current_path.name,
+                                                        "style": (
+                                                            "font-size:13px;font-weight:500;"
+                                                            "line-height:1.4;overflow:hidden;"
+                                                            "text-overflow:ellipsis;"
+                                                            "white-space:nowrap;"
+                                                        ),
+                                                    },
+                                                    "text": current_path.name,
+                                                },
+                                                {
+                                                    "component": "div",
+                                                    "props": {
+                                                        "title": dest_path,
+                                                        "style": (
+                                                            f"font-size:11px;line-height:1.4;"
+                                                            f"margin-top:2px;color:{_MUTED_TEXT};"
+                                                            "overflow:hidden;text-overflow:ellipsis;"
+                                                            "white-space:nowrap;"
+                                                        ),
+                                                    },
+                                                    "text": f"正在上传至 {dest_path}",
+                                                },
+                                            ],
+                                        },
+                                        {
+                                            "component": "div",
+                                            "props": {
+                                                "style": (
+                                                    f"flex:none;font-size:11px;white-space:nowrap;"
+                                                    f"color:{_MUTED_TEXT};"
+                                                )
+                                            },
+                                            "text": f"已用时 {_format_duration(now - started)}",
+                                        },
+                                    ],
+                                },
+                                {
+                                    "component": "VProgressLinear",
+                                    "props": {
+                                        "indeterminate": True,
+                                        "color": "info",
+                                        "height": 4,
+                                        "rounded": True,
+                                        "style": "margin-top:10px;",
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                }
+            )
+
         # 待上传队列（含观察中的文件）
-        queue_rows: List[List[Any]] = []
+        queue_rows: List[List[dict]] = []
         for path, item in sorted(
             pending.items(), key=lambda pair: float(pair[1].get("due_at", 0))
         ):
             remaining = float(item.get("due_at", 0)) - now
             attempts = int(item.get("attempts") or 0)
+            error_text = str(item.get("last_error") or "")
+            file_note = ""
             if attempts > 0:
                 if remaining > 0:
                     minutes = max(1, int((remaining + 59) // 60))
                     due_text = f"约 {minutes} 分钟后重试"
                 else:
                     due_text = "等待下一轮扫描重试"
-                status_cell = self._status_cell(
-                    "重试中", "warning", str(item.get("last_error") or "")
-                )
+                status_pill = self._pill("重试中", "warning")
+                if error_text:
+                    file_note = f"上次失败：{error_text}"
             elif remaining > 0:
                 minutes = max(1, int((remaining + 59) // 60))
                 due_text = f"约 {minutes} 分钟后上传"
-                status_cell = self._status_cell("延迟等待", "primary")
+                status_pill = self._pill("延迟等待", "info")
             else:
                 due_text = "等待下一轮扫描"
-                status_cell = self._status_cell("已到期", "success")
+                status_pill = self._pill("已到期", "success")
             queue_rows.append(
                 [
-                    status_cell,
-                    self._file_cell(Path(path).name, str(item.get("rel_parent") or "")),
-                    self._td(_format_size(item.get("size")), "text-no-wrap"),
-                    self._td(due_text, "text-no-wrap"),
-                    self._td(f"{attempts}/{_MAX_ATTEMPTS}" if attempts else "-", "text-no-wrap"),
+                    {
+                        "component": "td",
+                        "props": {"style": _TD_STYLE + "white-space:nowrap;"},
+                        "content": [status_pill],
+                    },
+                    self._file_cell(
+                        Path(path).name, str(item.get("rel_parent") or ""), file_note
+                    ),
+                    self._cell(_format_size(item.get("size")), "white-space:nowrap;", muted=True),
+                    self._cell(due_text, "white-space:nowrap;"),
+                    self._cell(
+                        f"{attempts}/{_MAX_ATTEMPTS}" if attempts else "—",
+                        "white-space:nowrap;",
+                        muted=True,
+                    ),
                 ]
             )
         for path, watch in sorted(
@@ -753,87 +880,242 @@ class DelayedUpload115(_PluginBase):
         ):
             queue_rows.append(
                 [
-                    self._status_cell("等待稳定", "info"),
-                    self._file_cell(Path(path).name, self._relative_parent(Path(path))),
-                    self._td(_format_size(watch.get("size")), "text-no-wrap"),
-                    self._td(f"稳定后延迟 {self._delay_minutes} 分钟", "text-no-wrap"),
-                    self._td("-", "text-no-wrap"),
-                ]
-            )
-        content.append(
-            self._card_with_table(
-                f"待上传队列（{len(queue_rows)}）",
-                ["状态", "文件", "大小", "预计上传", "重试次数"],
-                queue_rows,
-                empty_text="暂无待上传文件。新文件出现后会先在这里显示“等待稳定”，随后进入延迟等待。",
-            )
-        )
-
-        if failed:
-            failed_rows: List[List[Any]] = []
-            for path, item in sorted(
-                failed.items(),
-                key=lambda pair: float(pair[1].get("time", 0)),
-                reverse=True,
-            ):
-                failed_rows.append(
-                    [
-                        self._file_cell(Path(path).name, self._relative_parent(Path(path))),
-                        self._td(_format_time(item.get("time")), "text-no-wrap"),
-                        self._td(str(item.get("message") or ""), "text-break"),
-                    ]
-                )
-            content.append(
-                self._card_with_table(
-                    f"失败文件（{len(failed)}）",
-                    ["文件", "失败时间", "失败原因"],
-                    failed_rows,
-                    empty_text="",
-                    notice=(
-                        "处理建议：确认 115 登录有效、网络与存储空间正常；"
-                        "结果不确定的文件请先到 115 核对是否已存在，删除或替换本地文件后会自动重新排队。"
-                    ),
-                )
-            )
-
-        recent = list(reversed(history))[:20]
-        history_rows: List[List[Any]] = []
-        for entry in recent:
-            action = str(entry.get("action") or "")
-            color, action_text = {
-                "uploaded": ("success", "上传成功"),
-                "skipped": ("info", "跳过"),
-                "failed": ("error", "失败"),
-            }.get(action, (None, action or "-"))
-            chip_props: Dict[str, Any] = {"size": "small", "variant": "tonal"}
-            if color:
-                chip_props["color"] = color
-            history_rows.append(
-                [
-                    self._td(_format_time(entry.get("time")), "text-no-wrap"),
                     {
                         "component": "td",
-                        "content": [
-                            {"component": "VChip", "props": chip_props, "text": action_text}
-                        ],
+                        "props": {"style": _TD_STYLE + "white-space:nowrap;"},
+                        "content": [self._pill("等待稳定", None)],
                     },
-                    self._td(Path(str(entry.get("path") or "")).name, "text-break"),
-                    self._td(str(entry.get("message") or ""), "text-break"),
+                    self._file_cell(Path(path).name, self._relative_parent(Path(path))),
+                    self._cell(_format_size(watch.get("size")), "white-space:nowrap;", muted=True),
+                    self._cell(
+                        f"稳定后延迟 {self._delay_minutes} 分钟",
+                        "white-space:nowrap;",
+                        muted=True,
+                    ),
+                    self._cell("—", "white-space:nowrap;", muted=True),
                 ]
             )
-        history_title = (
-            f"最近记录（显示最近 {len(recent)} 条，共 {len(history)} 条，"
-            f"最多保留 {_HISTORY_LIMIT} 条）"
-        )
+
         content.append(
-            self._card_with_table(
-                history_title,
-                ["时间", "结果", "文件名", "说明"],
-                history_rows,
-                empty_text="暂无上传记录。",
+            self._section_header(
+                "待上传队列",
+                badge=str(len(queue_rows)),
+                right="按到期时间排序" if queue_rows else "",
             )
         )
+        if queue_rows:
+            content.append(
+                self._grid_table(
+                    ["状态", "文件", "大小", "预计上传", "重试"],
+                    ["96px", "", "76px", "132px", "48px"],
+                    queue_rows,
+                )
+            )
+        else:
+            content.append(
+                self._empty_placeholder(
+                    "mdi-cloud-upload-outline",
+                    "暂无待上传文件",
+                    "新文件出现后会先显示“等待稳定”，随后进入延迟等待。",
+                )
+            )
 
+        # 失败文件
+        if failed:
+            content.append(
+                self._section_header("失败文件", badge=str(len(failed)), badge_tone="error")
+            )
+            failed_items = sorted(
+                failed.items(), key=lambda pair: float(pair[1].get("time", 0)), reverse=True
+            )
+            for path, item in failed_items:
+                name = Path(path).name
+                parent = self._relative_parent(Path(path))
+                left_content: List[dict] = [
+                    {
+                        "component": "div",
+                        "props": {
+                            "title": name,
+                            "style": (
+                                "font-size:13px;font-weight:500;line-height:1.4;"
+                                "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                            ),
+                        },
+                        "text": name,
+                    }
+                ]
+                if parent:
+                    left_content.append(
+                        {
+                            "component": "div",
+                            "props": {
+                                "title": parent,
+                                "style": (
+                                    f"font-size:11px;line-height:1.4;margin-top:2px;"
+                                    f"color:{_MUTED_TEXT};overflow:hidden;"
+                                    "text-overflow:ellipsis;white-space:nowrap;"
+                                ),
+                            },
+                            "text": parent,
+                        }
+                    )
+                left_content.append(
+                    {
+                        "component": "div",
+                        "props": {
+                            "style": (
+                                "font-size:11px;line-height:1.5;margin-top:3px;"
+                                "color:rgb(var(--v-theme-error));word-break:break-word;"
+                            )
+                        },
+                        "text": str(item.get("message") or ""),
+                    }
+                )
+                content.append(
+                    {
+                        "component": "div",
+                        "props": {
+                            "style": (
+                                f"display:flex;gap:12px;align-items:flex-start;"
+                                f"padding:10px 0;border-bottom:0.5px solid {_HAIRLINE};"
+                            )
+                        },
+                        "content": [
+                            {
+                                "component": "div",
+                                "props": {"style": "flex:1;min-width:0;"},
+                                "content": left_content,
+                            },
+                            {
+                                "component": "div",
+                                "props": {
+                                    "style": (
+                                        f"flex:none;font-size:11px;line-height:1.5;"
+                                        f"white-space:nowrap;color:{_MUTED_TEXT};"
+                                    )
+                                },
+                                "text": _format_time(item.get("time")),
+                            },
+                        ],
+                    }
+                )
+            content.append(
+                {
+                    "component": "div",
+                    "props": {
+                        "style": (
+                            f"margin-top:10px;background:{_MUTED_BG};border-radius:8px;"
+                            "padding:9px 12px;font-size:11px;line-height:1.6;"
+                        )
+                    },
+                    "content": [
+                        {
+                            "component": "span",
+                            "props": {"style": "font-weight:500;"},
+                            "text": "处理建议",
+                        },
+                        {
+                            "component": "span",
+                            "props": {"class": "text-medium-emphasis"},
+                            "text": (
+                                "　先确认 115 登录、网络与存储空间正常；结果不确定的文件"
+                                "请先到 115 核对是否已存在，再替换或删除本地文件重新排队。"
+                            ),
+                        },
+                    ],
+                }
+            )
+
+        # 最近记录
+        recent = list(reversed(history))[:20]
+        content.append(
+            self._section_header(
+                "最近记录",
+                badge=f"最近 {len(recent)} / 共 {len(history)} 条",
+                right=f"最多保留 {_HISTORY_LIMIT} 条",
+            )
+        )
+        if not recent:
+            content.append(
+                {
+                    "component": "div",
+                    "props": {"class": "text-caption text-medium-emphasis", "style": "padding:10px 0;"},
+                    "text": "暂无上传记录。",
+                }
+            )
+        else:
+            for entry in recent:
+                action = str(entry.get("action") or "")
+                action_label, action_tone = {
+                    "uploaded": ("上传成功", "success"),
+                    "skipped": ("跳过", "info"),
+                    "failed": ("失败", "error"),
+                }.get(action, (action or "-", None))
+                detail_name = Path(str(entry.get("path") or "")).name
+                message = str(entry.get("message") or "")
+                detail_content: List[dict] = [
+                    {
+                        "component": "div",
+                        "props": {
+                            "title": detail_name,
+                            "style": (
+                                "font-size:12px;line-height:1.4;overflow:hidden;"
+                                "text-overflow:ellipsis;white-space:nowrap;"
+                            ),
+                        },
+                        "text": detail_name,
+                    }
+                ]
+                if message:
+                    detail_content.append(
+                        {
+                            "component": "div",
+                            "props": {
+                                "title": message,
+                                "style": (
+                                    f"font-size:11px;line-height:1.4;margin-top:2px;"
+                                    f"color:{_MUTED_TEXT};overflow:hidden;"
+                                    "text-overflow:ellipsis;white-space:nowrap;"
+                                ),
+                            },
+                            "text": message,
+                        }
+                    )
+                content.append(
+                    {
+                        "component": "div",
+                        "props": {
+                            "style": (
+                                f"display:flex;gap:10px;align-items:flex-start;"
+                                f"padding:8px 0;border-bottom:0.5px solid {_HAIRLINE};"
+                            )
+                        },
+                        "content": [
+                            {
+                                "component": "div",
+                                "props": {
+                                    "style": (
+                                        f"flex:none;width:86px;font-size:11px;"
+                                        f"line-height:1.5;white-space:nowrap;color:{_MUTED_TEXT};"
+                                    )
+                                },
+                                "text": _format_short_time(entry.get("time")),
+                            },
+                            {
+                                "component": "div",
+                                "props": {"style": "flex:none;width:82px;"},
+                                "content": [self._pill(action_label, action_tone, dot=False)],
+                            },
+                            {
+                                "component": "div",
+                                "props": {"style": "flex:1;min-width:0;"},
+                                "content": detail_content,
+                            },
+                        ],
+                    }
+                )
+
+        # 页脚：折叠的当前配置
         config_rows = [
             ("监控目录", self._monitor_dir),
             ("115 目标文件夹", self._target_folder),
@@ -844,49 +1126,66 @@ class DelayedUpload115(_PluginBase):
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
         ]
+        config_table_rows = []
+        for label, value in config_rows:
+            config_table_rows.append(
+                {
+                    "component": "tr",
+                    "content": [
+                        {
+                            "component": "th",
+                            "props": {
+                                "scope": "row",
+                                "style": (
+                                    f"text-align:left;font-weight:400;white-space:nowrap;"
+                                    f"vertical-align:top;padding:4px 12px 4px 0;color:{_MUTED_TEXT};"
+                                ),
+                            },
+                            "text": label,
+                        },
+                        {
+                            "component": "td",
+                            "props": {
+                                "style": "padding:4px 0;vertical-align:top;word-break:break-all;"
+                            },
+                            "text": str(value),
+                        },
+                    ],
+                }
+            )
         content.append(
             {
                 "component": "VExpansionPanels",
-                "props": {"variant": "accordion", "class": "mt-3"},
+                "props": {
+                    "variant": "accordion",
+                    "flat": True,
+                    "style": (
+                        f"margin-top:16px;border-top:0.5px solid {_HAIRLINE};"
+                    ),
+                },
                 "content": [
                     {
                         "component": "VExpansionPanel",
                         "content": [
-                            {"component": "VExpansionPanelTitle", "text": "当前配置"},
+                            {
+                                "component": "VExpansionPanelTitle",
+                                "text": f"当前配置（{len(config_rows)} 项）",
+                            },
                             {
                                 "component": "VExpansionPanelText",
                                 "content": [
                                     {
-                                        "component": "VTable",
-                                        "props": {"density": "compact"},
+                                        "component": "table",
+                                        "props": {
+                                            "style": (
+                                                "width:100%;border-collapse:collapse;"
+                                                "font-size:12px;line-height:1.5;"
+                                            )
+                                        },
                                         "content": [
                                             {
                                                 "component": "tbody",
-                                                "content": [
-                                                    {
-                                                        "component": "tr",
-                                                        "content": [
-                                                            {
-                                                                "component": "th",
-                                                                "props": {
-                                                                    "scope": "row",
-                                                                    "class": (
-                                                                        "text-left font-weight-regular "
-                                                                        "text-medium-emphasis "
-                                                                        "text-no-wrap pr-4"
-                                                                    ),
-                                                                },
-                                                                "text": label,
-                                                            },
-                                                            {
-                                                                "component": "td",
-                                                                "props": {"class": "text-break"},
-                                                                "text": str(value),
-                                                            },
-                                                        ],
-                                                    }
-                                                    for label, value in config_rows
-                                                ],
+                                                "content": config_table_rows,
                                             }
                                         ],
                                     }
@@ -897,7 +1196,26 @@ class DelayedUpload115(_PluginBase):
                 ],
             }
         )
-        return content
+
+        return [
+            {
+                "component": "VCard",
+                "props": {
+                    "variant": "outlined",
+                    "style": (
+                        f"border:0.5px solid {_HAIRLINE};border-radius:16px;"
+                        "background:rgb(var(--v-theme-surface));"
+                    ),
+                },
+                "content": [
+                    {
+                        "component": "VCardText",
+                        "props": {"style": "padding:20px 24px 16px;"},
+                        "content": content,
+                    }
+                ],
+            }
+        ]
 
     @staticmethod
     def _alert(
@@ -907,7 +1225,7 @@ class DelayedUpload115(_PluginBase):
         title: Optional[str] = None,
     ) -> dict:
         """
-        构造提示条组件。
+        构造提示条组件（用于插件未启用/未配置等前置状态提示）。
 
         :param text: 提示文本
         :param alert_type: VAlert 类型（info / warning / error / success）
@@ -923,99 +1241,281 @@ class DelayedUpload115(_PluginBase):
         return {"component": "VAlert", "props": props}
 
     @staticmethod
-    def _metric_card(label: str, value: int, color: Optional[str] = None) -> dict:
+    def _pill(label: str, tone: Optional[str] = None, dot: bool = True) -> dict:
         """
-        构造概览指标卡。
+        构造轻量胶囊标签，可选带状态圆点；颜色仅使用宿主语义色。
+
+        :param label: 标签文本
+        :param tone: 语义色（primary/info/success/warning/error），None 为中性灰
+        :param dot: 是否显示前置圆点
+        :return: span 组件字典
+        """
+        if tone:
+            background = f"rgba(var(--v-theme-{tone}), 0.10)"
+            color = f"rgb(var(--v-theme-{tone}))"
+        else:
+            background = "rgba(var(--v-theme-on-surface), 0.06)"
+            color = _MUTED_TEXT
+        style = (
+            "display:inline-flex;align-items:center;gap:5px;font-size:11px;"
+            "line-height:1.4;padding:2px 8px;border-radius:999px;white-space:nowrap;"
+            f"vertical-align:middle;background:{background};color:{color};"
+        )
+        children: List[dict] = []
+        if dot:
+            children.append(
+                {
+                    "component": "span",
+                    "props": {
+                        "style": f"width:5px;height:5px;border-radius:50%;background:{color};flex:none;"
+                    },
+                }
+            )
+        children.append({"component": "span", "text": label})
+        return {"component": "span", "props": {"style": style}, "content": children}
+
+    def _section_header(
+        self,
+        title: str,
+        badge: str = "",
+        badge_tone: Optional[str] = None,
+        right: str = "",
+    ) -> dict:
+        """
+        构造区块标题行：标题、数量徽标与可选的右侧说明。
+
+        :param title: 区块标题
+        :param badge: 可选徽标文本
+        :param badge_tone: 徽标语义色
+        :param right: 可选右侧说明文本
+        :return: div 组件字典
+        """
+        children: List[dict] = [
+            {
+                "component": "span",
+                "props": {"style": "font-size:13px;font-weight:500;"},
+                "text": title,
+            }
+        ]
+        if badge:
+            if badge_tone:
+                badge_bg = f"rgba(var(--v-theme-{badge_tone}), 0.10)"
+                badge_color = f"rgb(var(--v-theme-{badge_tone}))"
+            else:
+                badge_bg = "rgba(var(--v-theme-on-surface), 0.06)"
+                badge_color = _MUTED_TEXT
+            children.append(
+                {
+                    "component": "span",
+                    "props": {
+                        "style": (
+                            "font-size:11px;line-height:1.4;padding:1px 7px;"
+                            f"border-radius:999px;white-space:nowrap;background:{badge_bg};"
+                            f"color:{badge_color};"
+                        )
+                    },
+                    "text": badge,
+                }
+            )
+        if right:
+            children.append(
+                {
+                    "component": "span",
+                    "props": {"style": f"margin-left:auto;font-size:11px;white-space:nowrap;color:{_MUTED_TEXT};"},
+                    "text": right,
+                }
+            )
+        return {
+            "component": "div",
+            "props": {"style": "display:flex;align-items:center;gap:8px;margin-top:20px;margin-bottom:8px;"},
+            "content": children,
+        }
+
+    @staticmethod
+    def _metric_cell(
+        label: str,
+        value: int,
+        note: str,
+        tone: Optional[str] = None,
+        icon: str = "",
+    ) -> dict:
+        """
+        构造概览统计卡片（沿用宿主 app-card-colorful 卡片壳与语义强调色）。
 
         :param label: 指标名称
         :param value: 指标数值
-        :param color: 可选的语义色
-        :return: Vuetify 组件字典
+        :param note: 数值下方的简短说明
+        :param tone: 语义色（primary/info/success/warning/error），None 时按 info 渲染强调色
+        :param icon: 标题左侧的 Material Design 图标名
+        :return: div 组件字典
         """
-        props: Dict[str, Any] = {"variant": "tonal", "class": "h-100"}
-        if color:
-            props["color"] = color
+        accent = tone or "info"
+        head_children: List[dict] = []
+        if icon:
+            icon_props: Dict[str, Any] = {"size": "x-small"}
+            if tone:
+                icon_props["color"] = tone
+            head_children.append(
+                {
+                    "component": "VIcon",
+                    "props": icon_props,
+                    "text": icon,
+                }
+            )
+        head_children.append({"component": "span", "text": label})
+        value_style = "margin-top:8px;font-size:1.25rem;font-weight:700;line-height:1;letter-spacing:0;"
+        if tone:
+            value_style += f"color:rgb(var(--v-theme-{tone}));"
         return {
-            "component": "VCard",
-            "props": props,
+            "component": "div",
+            "props": {
+                "class": "app-card-shell app-card-colorful",
+                "style": f"--app-card-accent-rgb: var(--v-theme-{accent});padding:10px 12px;min-width:0;",
+            },
             "content": [
                 {
-                    "component": "VCardText",
-                    "props": {"class": "py-3 px-4"},
-                    "content": [
-                        {
-                            "component": "div",
-                            "props": {"class": "text-caption text-medium-emphasis"},
-                            "text": label,
-                        },
-                        {
-                            "component": "div",
-                            "props": {"class": "text-h5 font-weight-medium mt-1"},
-                            "text": str(value),
-                        },
-                    ],
-                }
+                    "component": "div",
+                    "props": {
+                        "style": (
+                            "display:flex;align-items:center;gap:6px;min-width:0;"
+                            f"color:{_MUTED_TEXT};font-size:.75rem;font-weight:600;"
+                            "line-height:1.25;overflow:hidden;text-overflow:ellipsis;"
+                            "white-space:nowrap;"
+                        )
+                    },
+                    "content": head_children,
+                },
+                {
+                    "component": "div",
+                    "props": {"style": value_style},
+                    "text": str(value),
+                },
+                {
+                    "component": "div",
+                    "props": {
+                        "style": (
+                            f"margin-top:4px;color:{_MUTED_TEXT};font-size:.72rem;"
+                            "line-height:1.25;white-space:nowrap;overflow:hidden;"
+                            "text-overflow:ellipsis;"
+                        )
+                    },
+                    "text": note,
+                },
             ],
         }
 
     @staticmethod
-    def _td(text: Any, css: str = "text-break") -> dict:
+    def _metric_strip(cells: List[dict]) -> dict:
+        """
+        构造自适应换行的概览统计卡片网格。
+
+        :param cells: 指标卡片列表
+        :return: div 组件字典
+        """
+        return {
+            "component": "div",
+            "props": {
+                "style": (
+                    "display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));"
+                    "gap:8px;margin-top:10px;"
+                )
+            },
+            "content": cells,
+        }
+
+    @staticmethod
+    def _notice(text: str, tone: str = "info") -> dict:
+        """
+        构造轻量内联提示条（非 VAlert 灰底块）。
+
+        :param text: 提示文本
+        :param tone: 语义色
+        :return: div 组件字典
+        """
+        return {
+            "component": "div",
+            "props": {
+                "style": (
+                    f"margin-top:12px;padding:8px 12px;border-radius:8px;font-size:12px;"
+                    f"line-height:1.5;background:rgba(var(--v-theme-{tone}), 0.08);"
+                    f"color:rgb(var(--v-theme-{tone}));"
+                )
+            },
+            "text": text,
+        }
+
+    @staticmethod
+    def _empty_placeholder(icon: str, title: str, hint: str) -> dict:
+        """
+        构造虚线边框的空态占位块。
+
+        :param icon: 图标名
+        :param title: 空态标题
+        :param hint: 补充说明
+        :return: div 组件字典
+        """
+        return {
+            "component": "div",
+            "props": {
+                "style": (
+                    "margin-top:10px;border:1px dashed rgba(var(--v-border-color), 0.24);"
+                    "border-radius:12px;padding:22px 16px;text-align:center;"
+                )
+            },
+            "content": [
+                {
+                    "component": "VIcon",
+                    "props": {"size": 26, "class": "text-medium-emphasis"},
+                    "text": icon,
+                },
+                {
+                    "component": "div",
+                    "props": {"class": "text-body-2 font-weight-medium", "style": "margin-top:6px;"},
+                    "text": title,
+                },
+                {
+                    "component": "div",
+                    "props": {"class": "text-caption text-medium-emphasis", "style": "margin-top:2px;"},
+                    "text": hint,
+                },
+            ],
+        }
+
+    @staticmethod
+    def _cell(text: Any, extra_style: str = "", muted: bool = False) -> dict:
         """
         构造表格普通单元格。
 
         :param text: 单元格文本
-        :param css: 单元格 class
+        :param extra_style: 追加的内联样式
+        :param muted: 是否使用弱化文字颜色
         :return: td 组件字典
         """
-        return {"component": "td", "props": {"class": css}, "text": str(text)}
+        props: Dict[str, Any] = {"style": _TD_STYLE + extra_style}
+        if muted:
+            props["class"] = "text-medium-emphasis"
+        return {"component": "td", "props": props, "text": str(text)}
 
     @staticmethod
-    def _status_cell(label: str, color: str, note: str = "") -> dict:
+    def _file_cell(name: str, parent: str = "", note: str = "") -> dict:
         """
-        构造带语义标签的状态单元格；note 过长时截断并通过 title 展示全文。
-
-        :param label: 状态标签文本
-        :param color: 标签语义色
-        :param note: 可选补充说明（如最近错误）
-        :return: td 组件字典
-        """
-        content: List[dict] = [
-            {
-                "component": "VChip",
-                "props": {"size": "small", "variant": "tonal", "color": color},
-                "text": label,
-            }
-        ]
-        if note:
-            content.append(
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "text-caption text-medium-emphasis mt-1",
-                        "title": note,
-                        "style": (
-                            "max-width: 220px; overflow: hidden; "
-                            "text-overflow: ellipsis; white-space: nowrap;"
-                        ),
-                    },
-                    "text": note,
-                }
-            )
-        return {"component": "td", "content": content}
-
-    @staticmethod
-    def _file_cell(name: str, parent: str = "") -> dict:
-        """
-        构造文件名单元格：主行文件名，次行相对子目录。
+        构造文件名单元格：主行文件名，次行子目录与可选错误说明。
 
         :param name: 文件名
         :param parent: 相对子目录（为空则不显示）
+        :param note: 可选错误说明（例如上次失败原因）
         :return: td 组件字典
         """
         content: List[dict] = [
             {
                 "component": "div",
-                "props": {"class": "text-body-2 text-break", "title": name},
+                "props": {
+                    "title": name,
+                    "style": (
+                        "font-size:13px;font-weight:500;line-height:1.4;overflow:hidden;"
+                        "text-overflow:ellipsis;white-space:nowrap;"
+                    ),
+                },
                 "text": name,
             }
         ]
@@ -1023,37 +1523,65 @@ class DelayedUpload115(_PluginBase):
             content.append(
                 {
                     "component": "div",
-                    "props": {"class": "text-caption text-medium-emphasis text-break"},
+                    "props": {
+                        "title": parent,
+                        "style": (
+                            f"font-size:11px;line-height:1.4;margin-top:2px;color:{_MUTED_TEXT};"
+                            "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+                        ),
+                    },
                     "text": parent,
                 }
             )
-        return {"component": "td", "content": content}
+        if note:
+            content.append(
+                {
+                    "component": "div",
+                    "props": {
+                        "title": note,
+                        "style": (
+                            "font-size:11px;line-height:1.4;margin-top:2px;"
+                            "color:rgb(var(--v-theme-error));overflow:hidden;"
+                            "text-overflow:ellipsis;white-space:nowrap;"
+                        ),
+                    },
+                    "text": note,
+                }
+            )
+        return {"component": "td", "props": {"style": _TD_STYLE}, "content": content}
 
     @staticmethod
-    def _card_with_table(
-        title: str,
-        headers: List[str],
-        rows: List[List[Any]],
-        empty_text: str,
-        notice: str = "",
+    def _grid_table(
+        headers: List[str], widths: List[str], rows: List[List[dict]]
     ) -> dict:
         """
-        构造带表格的 Vuetify 卡片。
+        构造带横向滚动的细线表格（列宽固定，文件名列自适应）。
 
-        :param title: 卡片标题
         :param headers: 表头文本列表
-        :param rows: 行数据；单元格可为文本或已构造的组件字典
-        :param empty_text: 无数据时的提示文本
-        :param notice: 表格下方的补充说明
-        :return: Vuetify 组件字典
+        :param widths: 与表头等长的列宽列表（空字符串表示自适应列）
+        :param rows: 行数据（每行为单元格字典列表）
+        :return: div 组件字典
         """
-        body: List[dict] = []
-        if rows:
-            body.append(
+        col_components: List[dict] = []
+        for width in widths:
+            col: Dict[str, Any] = {"component": "col"}
+            if width:
+                col["props"] = {"style": f"width:{width};"}
+            col_components.append(col)
+        return {
+            "component": "div",
+            "props": {"style": "overflow-x:auto;"},
+            "content": [
                 {
-                    "component": "VTable",
-                    "props": {"density": "compact", "hover": True},
+                    "component": "table",
+                    "props": {
+                        "style": (
+                            "width:100%;min-width:560px;border-collapse:collapse;"
+                            "table-layout:fixed;"
+                        )
+                    },
                     "content": [
+                        {"component": "colgroup", "content": col_components},
                         {
                             "component": "thead",
                             "content": [
@@ -1062,7 +1590,7 @@ class DelayedUpload115(_PluginBase):
                                     "content": [
                                         {
                                             "component": "th",
-                                            "props": {"scope": "col", "class": "text-left"},
+                                            "props": {"scope": "col", "style": _TH_STYLE},
                                             "text": header,
                                         }
                                         for header in headers
@@ -1073,50 +1601,11 @@ class DelayedUpload115(_PluginBase):
                         {
                             "component": "tbody",
                             "content": [
-                                {
-                                    "component": "tr",
-                                    "content": [
-                                        cell
-                                        if isinstance(cell, dict)
-                                        else DelayedUpload115._td(cell)
-                                        for cell in row
-                                    ],
-                                }
-                                for row in rows
+                                {"component": "tr", "content": row} for row in rows
                             ],
                         },
                     ],
                 }
-            )
-        elif empty_text:
-            body.append(
-                {
-                    "component": "VAlert",
-                    "props": {"type": "info", "variant": "tonal", "text": empty_text},
-                }
-            )
-        if notice:
-            body.append(
-                {
-                    "component": "VAlert",
-                    "props": {
-                        "type": "info",
-                        "variant": "tonal",
-                        "class": "mt-3",
-                        "text": notice,
-                    },
-                }
-            )
-        return {
-            "component": "VCard",
-            "props": {"variant": "tonal", "class": "mt-3"},
-            "content": [
-                {
-                    "component": "VCardTitle",
-                    "props": {"class": "text-subtitle-1 font-weight-medium"},
-                    "text": title,
-                },
-                {"component": "VCardText", "content": body},
             ],
         }
 
