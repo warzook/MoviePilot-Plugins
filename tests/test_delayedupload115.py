@@ -228,10 +228,10 @@ def test_existing_target_is_skipped(plugin_factory, tmp_path):
 
 
 def test_failure_retry_then_give_up(plugin_factory, tmp_path):
-    """上传失败按退避重试，3 次失败后记录到失败列表且不再自动重试。"""
+    """上传失败按 10 分钟/30 分钟/1 小时退避重试，3 次重试后记录到失败列表且不再自动重试。"""
     target = tmp_path / "b.mkv"
     write_file(target, b"bbb", mtime=1000)
-    fake = FakeU115(upload_results=[None, None, None])
+    fake = FakeU115(upload_results=[None, None, None, None])
     plugin, store = plugin_factory(
         fake, delay_minutes=1, stable_seconds=0, upload_existing=True
     )
@@ -240,26 +240,36 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     plugin._scan_once(2100)  # 待上传，到期 2160
     assert store["state"]["pending"][str(target)]["due_at"] == 2160
 
-    plugin._scan_once(2160)  # 第 1 次失败 → 60 秒后重试
+    plugin._scan_once(2160)  # 第 1 次失败 → 10 分钟后第 1 次重试
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
-    assert item["due_at"] == 2160 + 60
+    assert item["due_at"] == 2160 + 600
 
-    plugin._scan_once(2220)  # 第 2 次失败 → 120 秒后重试
+    plugin._scan_once(2760)  # 第 2 次失败 → 30 分钟后第 2 次重试
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 2
-    assert item["due_at"] == 2220 + 120
+    assert item["due_at"] == 2760 + 1800
 
-    plugin._scan_once(2340)  # 第 3 次失败 → 放弃
+    plugin._scan_once(4560)  # 第 3 次失败 → 1 小时后第 3 次重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 3
+    assert item["due_at"] == 4560 + 3600
+
+    plugin._scan_once(8160)  # 第 4 次失败 → 超过 3 次重试上限，放弃
     state = store["state"]
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
     assert str(target) in state["processed"]
-    assert len(fake.uploaded) == 3
+    assert len(fake.uploaded) == 4
 
     # 之后不再重试
     plugin._scan_once(9000)
-    assert len(fake.uploaded) == 3
+    assert len(fake.uploaded) == 4
+
+    assert mod._format_wait(600) == "10 分钟"
+    assert mod._format_wait(1800) == "30 分钟"
+    assert mod._format_wait(3600) == "1 小时"
+    assert mod._format_wait(5400) == "1.5 小时"
 
 
 def test_file_change_during_delay_resets_timer(plugin_factory, tmp_path):
@@ -526,6 +536,7 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
 
     # 概览统计卡片：待上传 / 观察中 / 失败 / 今日成功（复用宿主卡片壳与语义强调色）
     metrics = {}
+    accents = {}
     for node in _walk_nodes(page):
         props = node.get("props") or {}
         style = props.get("style") or ""
@@ -536,7 +547,19 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
         ):
             texts = [text for text in _texts(node) if not text.startswith("mdi-")]
             metrics[texts[0]] = texts[1]
+            accents[texts[0]] = style.split("--app-card-accent-rgb: var(--v-theme-")[1].split(")")[0]
     assert metrics == {"待上传": "2", "观察中": "1", "失败": "1", "今日成功": "1"}
+    assert accents == {
+        "待上传": "info",
+        "观察中": "warning",
+        "失败": "error",
+        "今日成功": "success",
+    }
+    # 计数为 0 时（tone 为 None）卡片使用中性灰强调色，不能回落到蓝色 info
+    neutral = mod.DelayedUpload115._metric_cell(
+        "失败", 0, "处理后自动重新排队", None, "mdi-alert-circle-outline"
+    )
+    assert neutral["props"]["style"].startswith("--app-card-accent-rgb: var(--v-theme-on-surface)")
 
     # 状态胶囊：单层标签文本，颜色使用宿主语义变量
     pill_styles = {}

@@ -25,10 +25,10 @@ _STATE_KEY = "state"
 _HISTORY_LIMIT = 100
 # 单轮扫描最多上传的文件数，避免大文件长时间占用扫描线程
 _MAX_UPLOADS_PER_SCAN = 2
-# 单个文件最大上传尝试次数（含首次）
-_MAX_ATTEMPTS = 3
-# 失败后每次重试的基准间隔（秒），第 n 次失败后等待 n * 该值
-_RETRY_DELAY_SECONDS = 60
+# 上传失败后的重试间隔（秒）：第 1/2/3 次重试分别等待 10 分钟、30 分钟、1 小时
+_RETRY_DELAYS_SECONDS = (10 * 60, 30 * 60, 60 * 60)
+# 单个文件最大重试次数
+_MAX_RETRIES = len(_RETRY_DELAYS_SECONDS)
 # 配置项取值范围
 _MIN_DELAY_MINUTES = 1
 _MAX_DELAY_MINUTES = 10080
@@ -211,6 +211,27 @@ def _format_duration(seconds: Any) -> str:
     return f"{total // 3600} 小时 {(total % 3600) // 60} 分"
 
 
+def _format_wait(seconds: Any) -> str:
+    """
+    将等待秒数格式化为易读的间隔文本。
+
+    :param seconds: 秒数
+    :return: 形如 10 分钟 / 30 分钟 / 1 小时 的文本
+    """
+    try:
+        total = max(0, int(float(seconds)))
+    except (TypeError, ValueError):
+        return "-"
+    if total < 60:
+        return f"{total} 秒"
+    if total < 3600:
+        return f"{max(1, (total + 59) // 60)} 分钟"
+    hours = total / 3600
+    if hours.is_integer():
+        return f"{int(hours)} 小时"
+    return f"{hours:.1f}".rstrip("0").rstrip(".") + " 小时"
+
+
 def _same_local_day(timestamp: Any, now: float) -> bool:
     """
     判断时间戳是否与当前时间处于同一本地日期。
@@ -286,7 +307,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.1.3"
+    plugin_version = "0.1.5"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -842,8 +863,7 @@ class DelayedUpload115(_PluginBase):
             file_note = ""
             if attempts > 0:
                 if remaining > 0:
-                    minutes = max(1, int((remaining + 59) // 60))
-                    due_text = f"约 {minutes} 分钟后重试"
+                    due_text = f"约 {_format_wait(remaining)}后重试"
                 else:
                     due_text = "等待下一轮扫描重试"
                 status_pill = self._pill("重试中", "warning")
@@ -869,7 +889,7 @@ class DelayedUpload115(_PluginBase):
                     self._cell(_format_size(item.get("size")), "white-space:nowrap;", muted=True),
                     self._cell(due_text, "white-space:nowrap;"),
                     self._cell(
-                        f"{attempts}/{_MAX_ATTEMPTS}" if attempts else "—",
+                        f"{attempts}/{_MAX_RETRIES}" if attempts else "—",
                         "white-space:nowrap;",
                         muted=True,
                     ),
@@ -1345,11 +1365,11 @@ class DelayedUpload115(_PluginBase):
         :param label: 指标名称
         :param value: 指标数值
         :param note: 数值下方的简短说明
-        :param tone: 语义色（primary/info/success/warning/error），None 时按 info 渲染强调色
+        :param tone: 语义色（primary/info/success/warning/error），None 时使用中性灰强调色
         :param icon: 标题左侧的 Material Design 图标名
         :return: div 组件字典
         """
-        accent = tone or "info"
+        accent = tone or "on-surface"
         head_children: List[dict] = []
         if icon:
             icon_props: Dict[str, Any] = {"size": "x-small"}
@@ -1922,7 +1942,7 @@ class DelayedUpload115(_PluginBase):
             item["attempts"] = attempts
             item["last_error"] = message
             self._record_history(state, entry)
-            if attempts >= _MAX_ATTEMPTS:
+            if attempts > _MAX_RETRIES:
                 state["pending"].pop(path, None)
                 state["processed"][path] = fingerprint
                 state["failed"][path] = {
@@ -1933,14 +1953,14 @@ class DelayedUpload115(_PluginBase):
                     "mtime": stat.st_mtime,
                 }
                 logger.error(
-                    f"【115延迟上传】{local_path.name} 上传失败已达上限（{attempts} 次）: {message}"
+                    f"【115延迟上传】{local_path.name} 上传失败已达上限（共尝试 {attempts} 次）: {message}"
                 )
             else:
-                retry_seconds = _RETRY_DELAY_SECONDS * attempts
+                retry_seconds = _RETRY_DELAYS_SECONDS[attempts - 1]
                 item["due_at"] = now + retry_seconds
                 logger.warn(
                     f"【115延迟上传】{local_path.name} 上传失败（第 {attempts} 次），"
-                    f"{retry_seconds} 秒后重试: {message}"
+                    f"{_format_wait(retry_seconds)}后重试: {message}"
                 )
         self.save_data(_STATE_KEY, state)
 
