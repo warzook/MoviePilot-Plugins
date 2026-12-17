@@ -1,0 +1,397 @@
+"""
+115 延迟上传插件核心逻辑单元测试。
+
+不依赖 MoviePilot 运行时数据库：通过 __new__ 构造插件实例并注入内存版
+get_data/save_data，115 存储替换为 Fake 客户端。
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import os
+from pathlib import Path
+from typing import Optional
+
+import pytest
+
+PLUGIN_FILE = (
+    Path(__file__).resolve().parents[1] / "plugins.v3" / "delayedupload115" / "__init__.py"
+)
+
+
+def _load_plugin_module():
+    """按文件路径加载插件模块，避免依赖包安装。"""
+    spec = importlib.util.spec_from_file_location("delayedupload115_test", PLUGIN_FILE)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+mod = _load_plugin_module()
+
+
+class FakeDir:
+    """模拟 115 文件/目录项。"""
+
+    def __init__(self, path: str, fileid: str = "dir-id", item_type: str = "dir"):
+        self.path = path
+        self.fileid = fileid
+        self.type = item_type
+        self.name = Path(path).name
+
+
+class FakeU115:
+    """模拟 U115Pan，仅实现插件用到的接口。"""
+
+    def __init__(
+        self,
+        existing: Optional[set] = None,
+        upload_results: Optional[list] = None,
+        upload_exception: Optional[Exception] = None,
+        check_result: bool = True,
+    ):
+        self.existing = set(existing or [])
+        self.upload_results = list(upload_results) if upload_results is not None else None
+        self.upload_exception = upload_exception
+        self.check_result = check_result
+        self.folders = []
+        self.uploaded = []
+        self.get_item_paths = []
+
+    def check(self) -> bool:
+        return self.check_result
+
+    def get_folder(self, path: Path):
+        self.folders.append(str(path))
+        return FakeDir(str(path).rstrip("/") + "/")
+
+    def get_item(self, path: Path):
+        self.get_item_paths.append(str(path))
+        if str(path) in self.existing:
+            return FakeDir(str(path), item_type="file")
+        return None
+
+    def upload(self, dir_item, local_path: Path, name: str):
+        self.uploaded.append({"dir": str(dir_item.path), "file": str(local_path), "name": name})
+        if self.upload_exception is not None:
+            raise self.upload_exception
+        if self.upload_results is not None:
+            return self.upload_results.pop(0) if self.upload_results else None
+        return FakeDir(str(dir_item.path) + name, item_type="file")
+
+
+def write_file(path: Path, data: bytes = b"data", mtime: Optional[float] = None) -> None:
+    """写入测试文件并可选设置修改时间。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
+
+
+@pytest.fixture()
+def plugin_factory(monkeypatch, tmp_path):
+    """构造带内存状态存储的插件实例。"""
+
+    def _make(fake: FakeU115, **overrides):
+        plugin = mod.DelayedUpload115.__new__(mod.DelayedUpload115)
+        store = {}
+
+        def get_data(key=None, plugin_id=None):
+            return copy.deepcopy(store.get(key))
+
+        def save_data(key, value, plugin_id=None):
+            store[key] = copy.deepcopy(value)
+
+        plugin.get_data = get_data
+        plugin.save_data = save_data
+        monkeypatch.setattr(mod, "_create_u115_client", lambda: fake)
+        config = {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "delay_minutes": 10,
+            "stable_seconds": 30,
+            "scan_interval_minutes": 1,
+            "keep_structure": True,
+            "delete_after_upload": False,
+            "upload_existing": False,
+        }
+        config.update(overrides)
+        plugin.init_plugin(config)
+        return plugin, store
+
+    return _make
+
+
+def test_baseline_and_delayed_upload(plugin_factory, tmp_path):
+    """启用时已有文件被忽略；新文件稳定后延迟到期才上传。"""
+    fake = FakeU115()
+    old = tmp_path / "old.mkv"
+    write_file(old, b"old", mtime=5000)
+
+    plugin, store = plugin_factory(fake)
+
+    plugin._scan_once(10000)
+    state = store["state"]
+    assert state["baseline_done"] is True
+    assert str(old) in state["processed"]
+    assert not state["pending"]
+    assert not fake.uploaded
+
+    new = tmp_path / "new.mkv"
+    write_file(new, b"new-content", mtime=9990)
+
+    plugin._scan_once(10010)
+    state = store["state"]
+    assert str(new) in state["watching"]
+    assert str(new) not in state["pending"]
+
+    # 稳定观察尚未满 30 秒
+    plugin._scan_once(10020)
+    assert str(new) not in store["state"]["pending"]
+
+    # 满 30 秒：进入待上传，到期时间为 now + 10 分钟
+    plugin._scan_once(10040)
+    pending = store["state"]["pending"]
+    assert str(new) in pending
+    assert pending[str(new)]["due_at"] == 10040 + 600
+
+    # 未到期不上传
+    plugin._scan_once(10639)
+    assert not fake.uploaded
+
+    plugin._scan_once(10640)
+    assert len(fake.uploaded) == 1
+    assert fake.uploaded[0]["name"] == "new.mkv"
+    assert fake.uploaded[0]["dir"] == "/待整理/"
+    state = store["state"]
+    assert str(new) in state["processed"]
+    assert str(new) not in state["pending"]
+    assert state["history"][-1]["action"] == "uploaded"
+
+
+def test_keep_structure_and_delete_after_upload(plugin_factory, tmp_path):
+    """保留子目录结构、上传成功后删除源文件并清理空子目录。"""
+    monitor = tmp_path / "watch"
+    target = monitor / "剧集" / "S01" / "e01.mkv"
+    write_file(target, b"episode", mtime=1000)
+
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake,
+        monitor_dir=str(monitor),
+        target_folder="/库",
+        delay_minutes=1,
+        stable_seconds=0,
+        delete_after_upload=True,
+        upload_existing=True,
+    )
+
+    plugin._scan_once(2000)  # 进入观察
+    plugin._scan_once(2100)  # 稳定 → 待上传，到期 2160
+    assert store["state"]["pending"][str(target)]["due_at"] == 2100 + 60
+    plugin._scan_once(2160)  # 上传
+
+    assert fake.folders == ["/库/剧集/S01"]
+    assert len(fake.uploaded) == 1
+    assert fake.uploaded[0]["dir"] == "/库/剧集/S01/"
+    assert not target.exists()
+    assert not (monitor / "剧集" / "S01").exists()
+    assert not (monitor / "剧集").exists()
+    assert monitor.exists()
+    assert str(target) not in store["state"]["processed"]
+
+
+def test_existing_target_is_skipped(plugin_factory, tmp_path):
+    """115 目标已存在同名文件时跳过且不再重复排队。"""
+    target = tmp_path / "a.mkv"
+    write_file(target, b"aaa", mtime=1000)
+    fake = FakeU115(existing={"/待整理/a.mkv"})
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert not fake.uploaded
+    state = store["state"]
+    assert str(target) in state["processed"]
+    assert str(target) not in state["pending"]
+    assert state["history"][-1]["action"] == "skipped"
+    assert "/待整理/a.mkv" in fake.get_item_paths
+
+
+def test_failure_retry_then_give_up(plugin_factory, tmp_path):
+    """上传失败按退避重试，3 次失败后记录到失败列表且不再自动重试。"""
+    target = tmp_path / "b.mkv"
+    write_file(target, b"bbb", mtime=1000)
+    fake = FakeU115(upload_results=[None, None, None])
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)  # 观察
+    plugin._scan_once(2100)  # 待上传，到期 2160
+    assert store["state"]["pending"][str(target)]["due_at"] == 2160
+
+    plugin._scan_once(2160)  # 第 1 次失败 → 60 秒后重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 1
+    assert item["due_at"] == 2160 + 60
+
+    plugin._scan_once(2220)  # 第 2 次失败 → 120 秒后重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 2
+    assert item["due_at"] == 2220 + 120
+
+    plugin._scan_once(2340)  # 第 3 次失败 → 放弃
+    state = store["state"]
+    assert str(target) not in state["pending"]
+    assert str(target) in state["failed"]
+    assert str(target) in state["processed"]
+    assert len(fake.uploaded) == 3
+
+    # 之后不再重试
+    plugin._scan_once(9000)
+    assert len(fake.uploaded) == 3
+
+
+def test_file_change_during_delay_resets_timer(plugin_factory, tmp_path):
+    """延迟等待期间文件大小/修改时间变化会重新计时。"""
+    target = tmp_path / "c.mkv"
+    write_file(target, b"v1", mtime=1000)
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake, delay_minutes=10, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(1000)
+    plugin._scan_once(1100)
+    assert store["state"]["pending"][str(target)]["due_at"] == 1700
+
+    write_file(target, b"v2-longer", mtime=1150)
+    plugin._scan_once(1200)
+    item = store["state"]["pending"][str(target)]
+    assert item["due_at"] == 1200 + 600
+    assert item["size"] == len(b"v2-longer")
+
+
+def test_target_root_uploads_without_get_folder(plugin_factory, tmp_path):
+    """目标目录为 / 时使用 115 根目录 cid=0，不调用 get_folder。"""
+    target = tmp_path / "root.mkv"
+    write_file(target, b"r", mtime=1000)
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake,
+        target_folder=" / ",
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+    )
+    assert plugin._target_folder == "/"
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert fake.folders == []
+    assert len(fake.uploaded) == 1
+    assert fake.uploaded[0]["dir"] == "/"
+    assert store["state"]["history"][-1]["message"] == "/root.mkv"
+
+
+def test_uncertain_upload_is_not_retried(plugin_factory, tmp_path):
+    """写入结果不确定时不自动重试，并提示人工核对。"""
+    from app.schemas.exception import StorageOperationUncertainError
+
+    target = tmp_path / "d.mkv"
+    write_file(target, b"d", mtime=1000)
+    fake = FakeU115(upload_exception=StorageOperationUncertainError("uncertain"))
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    state = store["state"]
+    assert str(target) in state["failed"]
+    assert str(target) not in state["pending"]
+    assert "人工核对" in state["failed"][str(target)]["message"]
+    assert len(fake.uploaded) == 1
+    plugin._scan_once(9000)
+    assert len(fake.uploaded) == 1
+
+
+def test_missing_or_relative_monitor_dir_reports_error(plugin_factory, tmp_path):
+    """监控目录不存在或非绝对路径时记录错误而不抛异常。"""
+    fake = FakeU115()
+    plugin, store = plugin_factory(fake, monitor_dir=str(tmp_path / "missing"))
+    plugin._scan_once(1000)
+    assert "不存在" in store["state"]["last_error"]
+
+    plugin2, store2 = plugin_factory(fake, monitor_dir="relative/dir")
+    plugin2._scan_once(1000)
+    assert "绝对路径" in store2["state"]["last_error"]
+
+
+def test_config_clamping_and_normalization(plugin_factory, tmp_path):
+    """非法配置被钳制/回退，目标路径被规范化。"""
+    fake = FakeU115()
+    plugin, _ = plugin_factory(
+        fake,
+        delay_minutes="abc",
+        stable_seconds=99999,
+        scan_interval_minutes=0,
+        target_folder="待整理/子目录/",
+    )
+    assert plugin._delay_minutes == 30
+    assert plugin._stable_seconds == 3600
+    assert plugin._scan_interval_minutes == 1
+    assert plugin._target_folder == "/待整理/子目录"
+
+    plugin2, _ = plugin_factory(
+        fake,
+        delay_minutes=10,
+        target_folder="/a/../b/./c",
+    )
+    assert plugin2._target_folder == "/a/b/c"
+
+
+def test_service_registration_and_form(plugin_factory, tmp_path):
+    """启用时注册 interval 扫描服务；表单与页面结构可用。"""
+    fake = FakeU115()
+    plugin, _ = plugin_factory(fake, scan_interval_minutes=3)
+    services = plugin.get_service()
+    assert services and services[0]["trigger"] == "interval"
+    assert services[0]["kwargs"] == {"minutes": 3}
+
+    form, defaults = plugin.get_form()
+    assert form and defaults["delay_minutes"] == 30
+    assert defaults["target_folder"] == "/"
+
+    page = plugin.get_page()
+    assert isinstance(page, list)
+    assert any(item.get("component") == "VAlert" for item in page)
+
+    plugin.init_plugin({"enabled": False})
+    assert plugin.get_service() == []
+    assert plugin.get_page()[0]["props"]["type"] == "warning"
+
+
+def test_history_trimmed(plugin_factory, tmp_path):
+    """历史记录不超过保留上限。"""
+    fake = FakeU115()
+    plugin, store = plugin_factory(fake)
+    state = plugin._state
+    for index in range(mod._HISTORY_LIMIT + 10):
+        plugin._record_history(
+            state, {"time": index, "path": "/x", "name": "x", "action": "uploaded", "message": ""}
+        )
+    assert len(state["history"]) == mod._HISTORY_LIMIT
+    assert state["history"][0]["time"] == 10
