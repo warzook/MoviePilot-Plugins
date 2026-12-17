@@ -185,10 +185,10 @@ class DelayedUpload115(_PluginBase):
     plugin_name = "115延迟上传"
     plugin_desc = "监控本地文件夹，新增文件稳定后延迟指定时间上传到 115 网盘指定文件夹。"
     plugin_icon = (
-        "https://raw.githubusercontent.com/jxxghp/MoviePilot-Frontend/"
-        "refs/heads/v3/src/assets/images/misc/u115.png"
+        "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
+        "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.1.0"
+    plugin_version = "0.1.1"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
