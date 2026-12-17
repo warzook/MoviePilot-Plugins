@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import copy
 import importlib.util
+import json
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -395,3 +397,162 @@ def test_history_trimmed(plugin_factory, tmp_path):
         )
     assert len(state["history"]) == mod._HISTORY_LIMIT
     assert state["history"][0]["time"] == 10
+
+
+def _walk_nodes(node):
+    """深度遍历页面/表单组件字典。"""
+    if isinstance(node, dict):
+        yield node
+        for value in node.values():
+            yield from _walk_nodes(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_nodes(value)
+
+
+def _texts(node):
+    """收集组件树中所有 text 字段文本。"""
+    for item in _walk_nodes(node):
+        text = item.get("text")
+        if isinstance(text, str):
+            yield text
+
+
+def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
+    """配置表单按三组分区，数值字段带单位后缀与范围属性。"""
+    plugin, _ = plugin_factory(FakeU115())
+    form, defaults = plugin.get_form()
+    serialized = json.dumps(form, ensure_ascii=False)
+    for title in ("运行控制", "上传设置", "行为选项"):
+        assert title in serialized
+
+    fields = {}
+    switches = {}
+    for node in _walk_nodes(form):
+        component = node.get("component")
+        props = node.get("props") or {}
+        if component == "VTextField":
+            fields[props["model"]] = props
+        elif component == "VSwitch":
+            switches[props["model"]] = props
+
+    assert set(fields) == {"monitor_dir", "target_folder", "delay_minutes", "stable_seconds", "scan_interval_minutes"}
+    assert set(switches) == {"enabled", "keep_structure", "delete_after_upload", "upload_existing"}
+    assert fields["delay_minutes"]["label"] == "延迟上传"
+    assert fields["delay_minutes"]["suffix"] == "分钟"
+    assert fields["delay_minutes"]["min"] == 1 and fields["delay_minutes"]["max"] == 10080
+    assert fields["stable_seconds"]["label"] == "稳定等待"
+    assert fields["stable_seconds"]["suffix"] == "秒"
+    assert fields["stable_seconds"]["min"] == 0 and fields["stable_seconds"]["max"] == 3600
+    assert fields["scan_interval_minutes"]["label"] == "扫描间隔"
+    assert fields["scan_interval_minutes"]["max"] == 60
+    assert "（分钟）" not in serialized and "（秒）" not in serialized
+    assert defaults["delay_minutes"] == 30
+    # 所有字段都提供了提示且数值字段有步长
+    assert all(props.get("hint") for props in [*fields.values(), *switches.values()])
+    assert all(fields[model].get("step") == 1 for model in ("delay_minutes", "stable_seconds", "scan_interval_minutes"))
+
+
+def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
+    """状态页包含指标卡、语义状态标签、折叠配置摘要与操作建议。"""
+    plugin, _ = plugin_factory(FakeU115())
+    now = time.time()
+    monitor = tmp_path
+    state = {
+        "monitor_dir": str(monitor),
+        "baseline_done": True,
+        "watching": {
+            str(monitor / "sub" / "watch.mkv"): {"size": 1024, "mtime": 1, "first_seen": now - 10}
+        },
+        "pending": {
+            str(monitor / "a.mkv"): {
+                "size": 2048,
+                "mtime": 1,
+                "rel_parent": "",
+                "due_at": now + 120,
+                "attempts": 0,
+                "last_error": "",
+            },
+            str(monitor / "sub" / "b.mkv"): {
+                "size": 4096,
+                "mtime": 1,
+                "rel_parent": "sub",
+                "due_at": now + 60,
+                "attempts": 1,
+                "last_error": "115 上传返回空结果",
+            },
+        },
+        "failed": {
+            str(monitor / "sub" / "c.mkv"): {
+                "name": "c.mkv",
+                "message": "上传结果不确定，请人工核对",
+                "time": now,
+                "size": 1,
+                "mtime": 1,
+            }
+        },
+        "processed": {},
+        "history": [
+            {
+                "time": now,
+                "path": str(monitor / "ok.mkv"),
+                "name": "ok.mkv",
+                "action": "uploaded",
+                "message": "/待整理/ok.mkv",
+            },
+            {
+                "time": now - 100000,
+                "path": str(monitor / "old.mkv"),
+                "name": "old.mkv",
+                "action": "failed",
+                "message": "old failure",
+            },
+        ],
+        "last_scan": now,
+        "last_error": "",
+        "current": {
+            "path": str(monitor / "big.mkv"),
+            "name": "big.mkv",
+            "started": now - 125,
+        },
+    }
+    plugin.save_data("state", state)
+    page = plugin.get_page()
+
+    # 指标卡：待上传 / 观察中 / 失败 / 今日成功
+    metrics = {}
+    for node in _walk_nodes(page):
+        if node.get("component") == "VCard" and (node.get("props") or {}).get("class") == "h-100":
+            texts = list(_texts(node))
+            metrics[texts[0]] = texts[1]
+    assert metrics == {"待上传": "2", "观察中": "1", "失败": "1", "今日成功": "1"}
+
+    # 语义状态标签
+    chip_texts = [
+        node.get("text")
+        for node in _walk_nodes(page)
+        if node.get("component") == "VChip"
+    ]
+    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败"} <= set(chip_texts)
+
+    # 队列表头合并为 5 列
+    headers = [
+        node.get("text")
+        for node in _walk_nodes(page)
+        if node.get("component") == "th" and (node.get("props") or {}).get("scope") == "col"
+    ]
+    assert headers[:5] == ["状态", "文件", "大小", "预计上传", "重试次数"]
+
+    serialized = json.dumps(page, ensure_ascii=False)
+    assert "正在上传" in serialized and "big.mkv" in serialized and "已用时" in serialized
+    assert "处理建议" in serialized
+    assert "当前配置" in serialized
+    # 历史记录标题注明条数与保留上限
+    assert "共 2 条" in serialized and f"最多保留 {mod._HISTORY_LIMIT} 条" in serialized
+    # 配置摘要已折叠到展开面板，不再占据顶部信息条
+    top_components = [item.get("component") for item in page]
+    assert top_components[-1] == "VExpansionPanels"
+    assert not any(
+        item.get("component") == "VAlert" and "115 目标目录" in str((item.get("props") or {}).get("text"))
+        for item in page
+    )
