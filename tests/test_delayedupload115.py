@@ -31,6 +31,86 @@ def _load_plugin_module():
     return module
 
 
+def _install_notification_sdk_stub() -> None:
+    """旧版 MoviePilot 仓库缺少新版通知 SDK 时，注入最小替身以便测试富文本通知。"""
+    try:
+        import app.sdk.notification  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    import sys
+    import types
+    from dataclasses import dataclass, field
+
+    @dataclass
+    class NotificationBlock:
+        title: Optional[str] = None
+        text: Optional[str] = None
+        collapsed: bool = False
+
+    @dataclass
+    class NotificationField:
+        label: str
+        value: str
+        full_width: bool = False
+
+    @dataclass
+    class NotificationLink:
+        label: str
+        url: str
+
+    @dataclass
+    class NotificationContent:
+        title: Optional[str] = None
+        blocks: list = field(default_factory=list)
+        fields: list = field(default_factory=list)
+        links: list = field(default_factory=list)
+        footer: Optional[str] = None
+
+        def plain_text(self) -> str:
+            lines = [self.title] if self.title else []
+            lines.extend(f"{item.label}: {item.value}" for item in self.fields)
+            for block in self.blocks:
+                if block.title:
+                    lines.append(block.title)
+                if block.text:
+                    lines.append(block.text)
+            if self.footer:
+                lines.append(self.footer)
+            return "\n".join(lines)
+
+    @dataclass
+    class PluginNotificationSample:
+        title: str
+        text: Optional[str] = None
+        image: Optional[str] = None
+        content: Optional[NotificationContent] = None
+        variables: dict = field(default_factory=dict)
+        media_scene: Optional[object] = None
+
+    @dataclass
+    class PluginNotificationType:
+        type: str
+        name: str
+        description: Optional[str] = None
+        sample: Optional[PluginNotificationSample] = None
+
+    stub = types.ModuleType("app.sdk.notification")
+    for name, value in {
+        "NotificationBlock": NotificationBlock,
+        "NotificationField": NotificationField,
+        "NotificationLink": NotificationLink,
+        "NotificationContent": NotificationContent,
+        "PluginNotificationSample": PluginNotificationSample,
+        "PluginNotificationType": PluginNotificationType,
+    }.items():
+        setattr(stub, name, value)
+    sys.modules["app.sdk.notification"] = stub
+
+
+_install_notification_sdk_stub()
+
 mod = _load_plugin_module()
 
 
@@ -439,7 +519,7 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
     plugin, _ = plugin_factory(FakeU115())
     form, defaults = plugin.get_form()
     serialized = json.dumps(form, ensure_ascii=False)
-    for title in ("运行控制", "上传设置", "行为选项"):
+    for title in ("运行控制", "上传设置", "行为选项", "通知"):
         assert title in serialized
 
     fields = {}
@@ -462,10 +542,17 @@ def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
         "keep_structure",
         "delete_after_upload",
         "upload_existing",
+        "notify",
+        "rich_notify",
     }
     assert switches["onlyonce"]["label"] == "立即扫描一次"
     assert "立即" in switches["onlyonce"]["hint"]
+    assert switches["notify"]["label"] == "发送通知"
+    assert "变化" in switches["notify"]["hint"]
+    assert switches["rich_notify"]["label"] == "富文本通知"
     assert defaults["onlyonce"] is False
+    assert defaults["notify"] is False
+    assert defaults["rich_notify"] is True
     assert set(textareas) == {"monitor_mappings"}
     assert textareas["monitor_mappings"]["label"] == "目录映射（每行一条）"
     assert "=>" in textareas["monitor_mappings"]["placeholder"]
@@ -605,7 +692,7 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
     serialized = json.dumps(page, ensure_ascii=False)
     assert "正在上传至" in serialized and "big.mkv" in serialized and "已用时" in serialized
     assert "处理建议" in serialized
-    assert "当前配置（8 项）" in serialized
+    assert "当前配置（10 项）" in serialized
     # 历史记录标题注明条数与保留上限
     assert "共 2 条" in serialized and f"最多保留 {mod._HISTORY_LIMIT} 条" in serialized
 
@@ -868,3 +955,124 @@ def test_onlyonce_flag_defaults_off_in_form_defaults(plugin_factory):
     plugin, _ = plugin_factory(FakeU115())
     _, defaults = plugin.get_form()
     assert defaults["onlyonce"] is False
+
+
+def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
+    """扫描产生上传成功时推送一次富文本通知；没有上传结果变化的扫描不推送。"""
+    target = tmp_path / "a.mkv"
+    write_file(target, b"a", mtime=1000)
+    fake = FakeU115()
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
+    )
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._scan_once(2000)  # 首次发现，进入观察，无上传结果
+    assert sent == []
+    plugin._scan_once(2100)  # 进入待上传队列，尚无上传结果
+    assert sent == []
+    plugin._scan_once(2160)  # 到期并上传成功
+    assert len(sent) == 1
+
+    payload = sent[0]
+    assert payload["mtype"] == mod.MessageType.Plugin
+    assert payload["title"] == mod._NOTICE_TITLE
+    assert payload["notice_type"] == mod._NOTICE_TYPE
+    content = payload["rich_content"]
+    assert content.title == mod._NOTICE_TITLE
+    fields = {item.label: item.value for item in content.fields}
+    assert fields["上传成功"] == "1"
+    assert fields["上传失败"] == "0"
+    assert fields["当前待上传"] == "0"
+    texts = [block.text or "" for block in content.blocks]
+    assert any("已上传至 /待整理/a.mkv" in text for text in texts)
+    assert payload["template_vars"]["uploaded"] == 1
+    assert payload["template_vars"]["failed"] == 0
+    assert payload["template_vars"]["events"][0]["name"] == "a.mkv"
+    assert "a.mkv" in payload["text"]
+    json.dumps(payload["template_vars"])
+
+    # 后续扫描没有任何变化，不再推送
+    plugin._scan_once(3000)
+    plugin._scan_once(5000)
+    assert len(sent) == 1
+
+
+def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
+    """上传失败每次重试都推送，关闭富文本时不带 rich_content 仅支持纯文本模板变量。"""
+    target = tmp_path / "b.mkv"
+    write_file(target, b"b", mtime=1000)
+    fake = FakeU115(upload_exception=RuntimeError("network down"))
+    plugin, store = plugin_factory(
+        fake,
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+        notify=True,
+        rich_notify=False,
+    )
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)  # 第 1 次失败，10 分钟后重试
+    assert len(sent) == 1
+    first = sent[0]
+    assert "rich_content" not in first
+    assert first["notice_type"] == mod._NOTICE_TYPE
+    assert "第 1 次失败，10 分钟后重试" in first["text"]
+    assert first["template_vars"]["failed"] == 1
+
+    plugin._scan_once(2760)  # 第 2 次失败，30 分钟后重试
+    plugin._scan_once(4560)  # 第 3 次失败，1 小时后重试
+    plugin._scan_once(8160)  # 第 4 次失败，达到上限
+    assert len(sent) == 4
+    assert "30 分钟后重试" in sent[1]["text"]
+    assert "1 小时后重试" in sent[2]["text"]
+    assert "已达重试上限（共尝试 4 次）" in sent[3]["text"]
+    assert str(target) in store["state"]["failed"]
+
+    # 已进入失败列表，后续扫描不再重复通知
+    plugin._scan_once(20000)
+    assert len(sent) == 4
+
+
+def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
+    """目标已存在同名文件被跳过时也视为扫描变化并推送通知。"""
+    target = tmp_path / "c.mkv"
+    write_file(target, b"c", mtime=1000)
+    fake = FakeU115(existing={"/待整理/c.mkv"})
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
+    )
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+    assert len(sent) == 1
+    payload = sent[0]
+    assert payload["template_vars"]["skipped"] == 1
+    assert "已存在" in payload["text"]
+    assert not fake.uploaded
+
+
+def test_get_notification_types_declares_scan_result(plugin_factory):
+    """插件声明通知类型及预览样本，供通知模板设置页列出和试发。"""
+    plugin, _ = plugin_factory(FakeU115())
+    notice_types = plugin.get_notification_types()
+    assert len(notice_types) == 1
+    item = notice_types[0]
+    assert item.type == mod._NOTICE_TYPE
+    assert item.name == "上传结果通知"
+    assert item.description
+    assert item.sample is not None
+    assert item.sample.title == mod._NOTICE_TITLE
+    assert item.sample.content is not None
+    assert item.sample.content.title == mod._NOTICE_TITLE
+    assert item.sample.variables["uploaded"] == 1
+    assert item.sample.variables["failed"] == 1
+    assert "示例电影.mkv" in item.sample.text

@@ -14,10 +14,26 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.sdk.notification import (
+    NotificationBlock,
+    NotificationContent,
+    NotificationField,
+    PluginNotificationSample,
+    PluginNotificationType,
+)
+
 from app.schemas.exception import StorageOperationUncertainError
 from app.schemas.file import FileItem
+from app.schemas.types import MessageType
 from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
+
+# 插件通知类型（通知模板中以 notice.type 区分）
+_NOTICE_TYPE = "scan_result"
+# 插件通知标题
+_NOTICE_TITLE = "115延迟上传结果"
+# 单个事件在通知中展示的最大长度
+_NOTICE_MESSAGE_LIMIT = 200
 
 # 插件数据 key：扫描状态、待上传队列与历史
 _STATE_KEY = "state"
@@ -364,7 +380,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.2.1"
+    plugin_version = "0.3.0"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -384,6 +400,10 @@ class DelayedUpload115(_PluginBase):
     _upload_existing: bool = False
     # 一次性开关：保存配置后立即执行一轮扫描，随后自动关闭
     _onlyonce: bool = False
+    # 通知开关：仅当扫描产生上传结果变化时推送
+    _notify: bool = False
+    # 富文本通知：开启时附带结构化内容，关闭时仅发送纯文本
+    _rich_notify: bool = True
 
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
@@ -428,6 +448,8 @@ class DelayedUpload115(_PluginBase):
         self._delete_after_upload = _as_bool(config.get("delete_after_upload"), False)
         self._upload_existing = _as_bool(config.get("upload_existing"), False)
         self._onlyonce = _as_bool(config.get("onlyonce"))
+        self._notify = _as_bool(config.get("notify"), False)
+        self._rich_notify = _as_bool(config.get("rich_notify"), True)
         self._scan_lock = threading.Lock()
         self._state = self._load_state() if self._mappings else None
         for mapping in self._mappings:
@@ -458,6 +480,8 @@ class DelayedUpload115(_PluginBase):
                 "keep_structure": self._keep_structure,
                 "delete_after_upload": self._delete_after_upload,
                 "upload_existing": self._upload_existing,
+                "notify": self._notify,
+                "rich_notify": self._rich_notify,
                 "onlyonce": False,
             }
         )
@@ -475,6 +499,217 @@ class DelayedUpload115(_PluginBase):
         立即扫描一次：复用带锁的扫描入口，插件未启用时也可手动触发。
         """
         self._scan_tick(force=True)
+
+    @staticmethod
+    def _notice_counts(events: List[Dict[str, Any]]) -> Dict[str, int]:
+        """
+        统计扫描事件中各上传结果的数量。
+
+        :param events: 本轮扫描产生的事件列表
+        :return: 按动作分类的数量字典
+        """
+        counts = {"uploaded": 0, "skipped": 0, "failed": 0, "uncertain": 0}
+        for event in events:
+            action = str(event.get("action") or "")
+            if action in counts:
+                counts[action] += 1
+        return counts
+
+    @staticmethod
+    def _event_source(event: Dict[str, Any], show_source: bool) -> str:
+        """
+        多监控目录时生成事件来源标签（目录名/相对子目录）。
+
+        :param event: 单个事件字典
+        :param show_source: 是否显示来源标签
+        :return: 来源文本，单目录或无法识别时为空字符串
+        """
+        if not show_source:
+            return ""
+        root = str(event.get("root") or "")
+        rel_parent = str(event.get("rel_parent") or "")
+        parts = [part for part in (Path(root).name if root else "", rel_parent) if part]
+        return "/".join(parts)
+
+    def _event_detail(self, event: Dict[str, Any], show_source: bool) -> str:
+        """
+        生成单条事件在通知中的可读说明。
+
+        :param event: 单个事件字典
+        :param show_source: 是否附带来源标签
+        :return: 事件说明文本
+        """
+        action = str(event.get("action") or "")
+        message = str(event.get("message") or "")
+        if action == "failed":
+            attempts = int(event.get("attempts") or 1)
+            retry_seconds = event.get("retry_seconds")
+            if retry_seconds:
+                detail = f"第 {attempts} 次失败，{_format_wait(retry_seconds)}后重试：{message}"
+            else:
+                detail = f"已达重试上限（共尝试 {attempts} 次）：{message}"
+        elif action == "uploaded":
+            detail = f"已上传至 {message}"
+        else:
+            detail = message
+        if len(detail) > _NOTICE_MESSAGE_LIMIT:
+            detail = detail[: _NOTICE_MESSAGE_LIMIT - 1] + "…"
+        source = self._event_source(event, show_source)
+        return f"[{source}] {detail}" if source else detail
+
+    def _build_notification_content(
+        self,
+        events: List[Dict[str, Any]],
+        pending_count: int,
+        now: Optional[float] = None,
+        footer: Optional[str] = None,
+    ) -> NotificationContent:
+        """
+        将本轮扫描事件转换为渠道无关的结构化通知。
+
+        :param events: 本轮扫描产生的事件列表
+        :param pending_count: 当前待上传队列数量
+        :param now: 通知时间戳（秒），省略时使用当前时间
+        :param footer: 自定义页脚，省略时使用时间与来源
+        :return: 结构化通知内容
+        """
+        counts = self._notice_counts(events)
+        roots = {str(event.get("root") or "") for event in events if event.get("root")}
+        show_source = len(roots) > 1
+        fields = [
+            NotificationField("上传成功", str(counts["uploaded"])),
+            NotificationField("已存在跳过", str(counts["skipped"])),
+            NotificationField("上传失败", str(counts["failed"])),
+            NotificationField("结果不确定", str(counts["uncertain"])),
+            NotificationField("当前待上传", str(pending_count), full_width=True),
+        ]
+        blocks: List[NotificationBlock] = []
+        groups = (
+            ("failed", "❌ 上传失败"),
+            ("uncertain", "⚠️ 结果不确定"),
+            ("uploaded", "✅ 上传成功"),
+            ("skipped", "⏭ 已存在跳过"),
+        )
+        for action, label in groups:
+            rows = [event for event in events if event.get("action") == action]
+            if not rows:
+                continue
+            blocks.append(NotificationBlock(title=f"{label} · {len(rows)}"))
+            for event in rows:
+                blocks.append(
+                    NotificationBlock(
+                        title=str(event.get("name") or "未知文件"),
+                        text=self._event_detail(event, show_source),
+                    )
+                )
+        timestamp = time.time() if now is None else now
+        footer_text = footer or f"{_format_time(timestamp)} · 来源：{self.plugin_name}"
+        return NotificationContent(
+            title=_NOTICE_TITLE, fields=fields, blocks=blocks, footer=footer_text
+        )
+
+    @staticmethod
+    def _build_template_vars(
+        events: List[Dict[str, Any]], pending_count: int, plain_text: str
+    ) -> Dict[str, Any]:
+        """
+        构造通知模板的顶层变量，取值均为可序列化的 JSON 数据。
+
+        :param events: 本轮扫描产生的事件列表
+        :param pending_count: 当前待上传队列数量
+        :param plain_text: 纯文本通知正文
+        :return: 模板变量字典
+        """
+        counts = DelayedUpload115._notice_counts(events)
+        return {
+            "uploaded": counts["uploaded"],
+            "skipped": counts["skipped"],
+            "failed": counts["failed"],
+            "uncertain": counts["uncertain"],
+            "pending": pending_count,
+            "events": [
+                {
+                    "name": str(event.get("name") or ""),
+                    "action": str(event.get("action") or ""),
+                    "message": str(event.get("message") or "")[:_NOTICE_MESSAGE_LIMIT],
+                }
+                for event in events
+            ],
+            "text": plain_text,
+        }
+
+    def _notify_scan_results(
+        self, events: List[Dict[str, Any]], state: Dict[str, Any], now: float
+    ) -> None:
+        """
+        扫描产生上传结果变化时发送通知；无变化不发送。
+
+        :param events: 本轮扫描产生的事件列表
+        :param state: 插件状态字典
+        :param now: 当前时间戳（秒）
+        """
+        if not self._notify or not events:
+            return
+        pending_count = len(state.get("pending") or {})
+        content = self._build_notification_content(events, pending_count, now)
+        plain_text = content.plain_text()
+        payload: Dict[str, Any] = {
+            "mtype": MessageType.Plugin,
+            "title": _NOTICE_TITLE,
+            "text": plain_text,
+            "notice_type": _NOTICE_TYPE,
+            "template_vars": self._build_template_vars(events, pending_count, plain_text),
+        }
+        if self._rich_notify:
+            payload["rich_content"] = content
+        try:
+            self.post_message(**payload)
+        except Exception as err:  # pylint: disable=broad-except
+            logger.error(f"【115延迟上传】发送通知失败: {err}")
+
+    def get_notification_types(self) -> List[PluginNotificationType]:
+        """
+        声明插件通知类型与预览样本，供通知模板设置页展示和试发。
+
+        :return: 插件通知类型列表
+        """
+        sample_events = [
+            {
+                "name": "示例电影.mkv",
+                "action": "uploaded",
+                "message": "/待整理/示例电影.mkv",
+                "root": "/downloads/待上传115",
+                "rel_parent": "",
+            },
+            {
+                "name": "示例剧集.mkv",
+                "action": "failed",
+                "message": "上传到 115 异常: 网络超时",
+                "root": "/downloads/待上传115",
+                "rel_parent": "S01",
+                "attempts": 1,
+                "retry_seconds": 600,
+            },
+        ]
+        sample_content = self._build_notification_content(
+            sample_events,
+            pending_count=2,
+            footer=f"示例数据 · 来源：{self.plugin_name}",
+        )
+        sample_text = sample_content.plain_text()
+        return [
+            PluginNotificationType(
+                type=_NOTICE_TYPE,
+                name="上传结果通知",
+                description="扫描过程中有文件上传成功、跳过或失败时发送结果汇总",
+                sample=PluginNotificationSample(
+                    title=_NOTICE_TITLE,
+                    text=sample_text,
+                    content=sample_content,
+                    variables=self._build_template_vars(sample_events, 2, sample_text),
+                ),
+            )
+        ]
 
     def get_state(self) -> bool:
         """
@@ -708,6 +943,42 @@ class DelayedUpload115(_PluginBase):
                                 },
                             ],
                         },
+                        _form_section_title("通知"),
+                        {
+                            "component": "VRow",
+                            "content": [
+                                {
+                                    "component": "VCol",
+                                    "props": {"cols": 12, "md": 4},
+                                    "content": [
+                                        {
+                                            "component": "VSwitch",
+                                            "props": {
+                                                "model": "notify",
+                                                "label": "发送通知",
+                                                "hint": "仅扫描产生上传成功、跳过或失败等变化时推送",
+                                                "persistentHint": True,
+                                            },
+                                        }
+                                    ],
+                                },
+                                {
+                                    "component": "VCol",
+                                    "props": {"cols": 12, "md": 4},
+                                    "content": [
+                                        {
+                                            "component": "VSwitch",
+                                            "props": {
+                                                "model": "rich_notify",
+                                                "label": "富文本通知",
+                                                "hint": "支持的渠道按富文本排版，可在通知模板中自定义样式",
+                                                "persistentHint": True,
+                                            },
+                                        }
+                                    ],
+                                },
+                            ],
+                        },
                         {
                             "component": "VRow",
                             "content": [
@@ -726,6 +997,7 @@ class DelayedUpload115(_PluginBase):
                                                 "上传到该目录对应的 115 目标文件夹（保留子目录结构时拼接相对子目录，"
                                                 "同名跳过）。依赖系统设置中已登录的 115 存储；"
                                                 "失败自动重试 3 次，超过上限的文件会在插件页列出，替换文件后可重新触发。"
+                                                "开启通知后，仅在上传成功、跳过或失败等产生变化时推送汇总。"
                                             ),
                                         }
                                     ],
@@ -744,6 +1016,8 @@ class DelayedUpload115(_PluginBase):
                 "keep_structure": True,
                 "delete_after_upload": False,
                 "upload_existing": False,
+                "notify": False,
+                "rich_notify": True,
                 "onlyonce": False,
             },
         )
@@ -1296,6 +1570,8 @@ class DelayedUpload115(_PluginBase):
             ("保留子目录结构", "是" if self._keep_structure else "否"),
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
+            ("发送通知", "是" if self._notify else "否"),
+            ("富文本通知", "是" if self._rich_notify else "否"),
         ]
         config_table_rows = []
         for label, value in config_rows:
@@ -2108,12 +2384,17 @@ class DelayedUpload115(_PluginBase):
             ),
             key=lambda path: float(pending[path].get("due_at", 0)),
         )
+        events: List[Dict[str, Any]] = []
         for path in due_paths[:_MAX_UPLOADS_PER_SCAN]:
-            self._process_upload(path, pending[path], state, now)
+            event = self._process_upload(path, pending[path], state, now)
+            if event:
+                events.append(event)
 
         state["last_scan"] = now
         state["last_error"] = "；".join(errors)
         self.save_data(_STATE_KEY, state)
+        if events:
+            self._notify_scan_results(events, state, now)
 
     def _list_files(self, root: Path) -> Dict[str, Dict[str, Any]]:
         """
@@ -2173,7 +2454,7 @@ class DelayedUpload115(_PluginBase):
 
     def _process_upload(
         self, path: str, item: Dict[str, Any], state: Dict[str, Any], now: float
-    ) -> None:
+    ) -> Optional[Dict[str, Any]]:
         """
         对单个到期文件执行上传，并根据结果更新待上传队列、失败记录与历史。
 
@@ -2181,13 +2462,14 @@ class DelayedUpload115(_PluginBase):
         :param item: 待上传条目
         :param state: 插件状态字典
         :param now: 当前时间戳（秒）
+        :return: 本次上传产生的结果事件；未发生上传结果变化时返回 None
         """
         local_path = Path(path)
         try:
             stat = local_path.stat()
         except OSError:
             state["pending"].pop(path, None)
-            return
+            return None
         fingerprint = _fingerprint(stat.st_size, stat.st_mtime)
         if fingerprint != _fingerprint(item.get("size"), item.get("mtime")):
             # 上传前发现文件仍有变化，回到延迟计时
@@ -2198,7 +2480,7 @@ class DelayedUpload115(_PluginBase):
                 last_error="",
             )
             logger.info(f"【115延迟上传】{local_path.name} 在等待期间发生变化，重新计算延迟")
-            return
+            return None
 
         root_str = str(item.get("root") or self._root_for_path(path) or "")
         rel_parent = (
@@ -2228,11 +2510,20 @@ class DelayedUpload115(_PluginBase):
             "action": "failed",
             "message": message,
         }
+        event: Dict[str, Any] = {
+            "action": "failed",
+            "name": local_path.name,
+            "path": path,
+            "message": message,
+            "root": root_str,
+            "rel_parent": rel_parent,
+        }
         if status == "uploaded":
             state["processed"][path] = fingerprint
             state["pending"].pop(path, None)
             state["failed"].pop(path, None)
             entry["action"] = "uploaded"
+            event["action"] = "uploaded"
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】上传成功: {local_path.name} -> {message}")
             if self._delete_after_upload:
@@ -2242,6 +2533,7 @@ class DelayedUpload115(_PluginBase):
             state["pending"].pop(path, None)
             state["failed"].pop(path, None)
             entry["action"] = "skipped"
+            event["action"] = "skipped"
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】跳过 {local_path.name}: {message}")
         elif status == "uncertain":
@@ -2256,12 +2548,15 @@ class DelayedUpload115(_PluginBase):
                 "mtime": stat.st_mtime,
                 "root": root_str,
             }
+            event["action"] = "uncertain"
             self._record_history(state, entry)
             logger.error(f"【115延迟上传】{local_path.name} 上传结果不确定: {message}")
         else:
             attempts = int(item.get("attempts") or 0) + 1
             item["attempts"] = attempts
             item["last_error"] = message
+            event["action"] = "failed"
+            event["attempts"] = attempts
             self._record_history(state, entry)
             if attempts > _MAX_RETRIES:
                 state["pending"].pop(path, None)
@@ -2274,17 +2569,20 @@ class DelayedUpload115(_PluginBase):
                     "mtime": stat.st_mtime,
                     "root": root_str,
                 }
+                event["retry_seconds"] = None
                 logger.error(
                     f"【115延迟上传】{local_path.name} 上传失败已达上限（共尝试 {attempts} 次）: {message}"
                 )
             else:
                 retry_seconds = _RETRY_DELAYS_SECONDS[attempts - 1]
                 item["due_at"] = now + retry_seconds
+                event["retry_seconds"] = retry_seconds
                 logger.warn(
                     f"【115延迟上传】{local_path.name} 上传失败（第 {attempts} 次），"
                     f"{_format_wait(retry_seconds)}后重试: {message}"
                 )
         self.save_data(_STATE_KEY, state)
+        return event
 
     def _upload_to_115(
         self, local_path: Path, rel_parent: str, target_folder: Optional[str] = None
