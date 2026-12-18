@@ -1286,3 +1286,87 @@ def test_get_notification_types_declares_scan_result(plugin_factory):
         block for block in item.sample.content.blocks if block.title == "示例电影.mkv"
     )
     assert sample_uploaded.text == "已上传至 /待整理"
+
+
+def test_due_files_upload_two_concurrently(plugin_factory, tmp_path, monkeypatch):
+    """同轮到期文件最多同时上传 2 个，并按到期顺序写入历史。"""
+    import threading
+
+    barrier = threading.Barrier(2, timeout=3)
+    lock = threading.Lock()
+    active = {"now": 0, "peak": 0}
+
+    class ConcurrentFakeU115(FakeU115):
+        def upload(self, dir_item, local_path: Path, name: str):
+            with lock:
+                active["now"] += 1
+                active["peak"] = max(active["peak"], active["now"])
+            try:
+                if name in {"a.mkv", "b.mkv"}:
+                    # 前两个文件等待彼此到达，若为串行执行会超时
+                    barrier.wait()
+                time.sleep(0.05)
+                return super().upload(dir_item, local_path, name)
+            finally:
+                with lock:
+                    active["now"] -= 1
+
+    fake = ConcurrentFakeU115()
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        write_file(tmp_path / name, b"x", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+
+    plugin._scan_once(2000)  # 观察
+    plugin._scan_once(2100)  # 进入待上传，due_at=2160
+    plugin._scan_once(2160)  # 全部到期并上传
+
+    assert sorted(item["name"] for item in fake.uploaded) == ["a.mkv", "b.mkv", "c.mkv"]
+    assert active["peak"] == 2
+    assert plugin._active_uploads == {}
+    history = store["state"]["history"]
+    assert [item["name"] for item in history] == ["a.mkv", "b.mkv", "c.mkv"]
+    assert [item["action"] for item in history] == ["uploaded", "uploaded", "uploaded"]
+
+
+def test_state_api_lists_concurrent_uploads(plugin_factory, monkeypatch):
+    """状态接口通过 currents 返回多个正在上传的文件，current 兼容为首个。"""
+    plugin, _ = plugin_factory(FakeU115())
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+    now = time.time()
+    plugin._register_active_upload(
+        {
+            "path": "/downloads/a.mkv",
+            "name": "a.mkv",
+            "started": now - 30,
+            "size": 2 * 1024 * 1024,
+            "root": "/downloads",
+            "rel_parent": "",
+            "target": "/待整理",
+        }
+    )
+    plugin._register_active_upload(
+        {
+            "path": "/downloads/b.mkv",
+            "name": "b.mkv",
+            "started": now - 10,
+            "size": 3 * 1024 * 1024,
+            "root": "/downloads",
+            "rel_parent": "",
+            "target": "/待整理",
+        }
+    )
+    try:
+        data = plugin.api_state()["data"]
+        assert [item["name"] for item in data["currents"]] == ["a.mkv", "b.mkv"]
+        assert data["currents"][0]["key"] == "/downloads/a.mkv"
+        assert data["current"]["name"] == "a.mkv"
+        assert data["currents"][1]["phase"] == "checking"
+        assert data["currents"][1]["size_text"] == "3.0 MB"
+    finally:
+        plugin._unregister_active_upload("/downloads/a.mkv")
+        plugin._unregister_active_upload("/downloads/b.mkv")
+    assert plugin.api_state()["data"]["currents"] == []
+    assert plugin.api_state()["data"]["current"] is None

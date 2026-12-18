@@ -107,21 +107,29 @@ const heroSub = computed(() => {
   return parts.join(' · ') || '等待首次扫描'
 })
 
-const currentHasPercent = computed(() => state.value?.current?.percent != null)
-
-const uploadingDestText = computed(() => {
-  const cur = state.value?.current
-  if (!cur) return ''
-  if (cur.phase === 'checking') return `校验后上传至 ${cur.dest}`
-  if (cur.phase === 'verifying') return `已上传至 ${cur.dest}，等待 115 校验`
-  return `正在上传至 ${cur.dest}`
+const uploadingList = computed(() => {
+  const data = state.value
+  if (!data) return []
+  if (Array.isArray(data.currents) && data.currents.length) return data.currents
+  return data.current ? [data.current] : []
 })
 
-const currentProgressStyle = computed(() => {
-  const percent = state.value?.current?.percent
+function hasPercent(item) {
+  return item?.percent != null
+}
+
+function uploadingDestText(item) {
+  if (!item) return ''
+  if (item.phase === 'checking') return `校验后上传至 ${item.dest}`
+  if (item.phase === 'verifying') return `已上传至 ${item.dest}，等待 115 校验`
+  return `正在上传至 ${item.dest}`
+}
+
+function progressStyle(item) {
+  const percent = item?.percent
   if (percent == null) return {}
   return { width: `${Math.max(0, Math.min(100, Number(percent)))}%` }
-})
+}
 
 const canScan = computed(
   () => Boolean(state.value?.enabled) && (state.value?.mappings?.length || 0) > 0,
@@ -169,7 +177,7 @@ async function scanNow() {
 }
 
 function pollDelay() {
-  return state.value?.current ? 1500 : 5000
+  return uploadingList.value.length ? 1500 : 5000
 }
 
 function schedulePoll() {
@@ -334,59 +342,60 @@ onBeforeUnmount(() => {
       </section>
 
       <section
-        v-if="state.current"
+        v-for="cur in uploadingList"
+        :key="cur.key || cur.name"
         class="du-card du-uploading"
-        :class="'du-uploading--' + (state.current.phase || 'uploading')"
+        :class="'du-uploading--' + (cur.phase || 'uploading')"
         aria-live="polite"
       >
         <div class="du-uploading-head">
-          <span class="du-chip" :class="'du-chip--' + (state.current.phase_tone || 'info')">
+          <span class="du-chip" :class="'du-chip--' + (cur.phase_tone || 'info')">
             <VIcon
-              :icon="state.current.phase === 'uploading' || !state.current.phase ? 'mdi-upload' : 'mdi-shield-check-outline'"
+              :icon="cur.phase === 'uploading' || !cur.phase ? 'mdi-upload' : 'mdi-shield-check-outline'"
               size="13"
               aria-hidden="true"
             />
-            <span>{{ state.current.phase_label || '正在上传' }}</span>
+            <span>{{ cur.phase_label || '正在上传' }}</span>
           </span>
-          <span class="du-uploading-time">已用时 {{ state.current.elapsed }}</span>
+          <span class="du-uploading-time">已用时 {{ cur.elapsed }}</span>
         </div>
         <div class="du-uploading-name">
-          <span class="du-uploading-filename">{{ state.current.name }}</span>
-          <span v-if="state.current.size_text" class="du-uploading-size">
-            {{ state.current.size_text }}
+          <span class="du-uploading-filename">{{ cur.name }}</span>
+          <span v-if="cur.size_text" class="du-uploading-size">
+            {{ cur.size_text }}
           </span>
         </div>
-        <div class="du-uploading-dest">{{ uploadingDestText }}</div>
+        <div class="du-uploading-dest">{{ uploadingDestText(cur) }}</div>
         <div
           class="du-progress"
           :class="{
-            'du-progress--determinate': currentHasPercent,
-            'du-progress--verifying': state.current.phase === 'verifying',
+            'du-progress--determinate': hasPercent(cur),
+            'du-progress--verifying': cur.phase === 'verifying',
           }"
           role="progressbar"
-          :aria-label="state.current.phase_label || '正在上传'"
-          :aria-valuemin="currentHasPercent ? 0 : undefined"
-          :aria-valuemax="currentHasPercent ? 100 : undefined"
-          :aria-valuenow="currentHasPercent ? state.current.percent : undefined"
+          :aria-label="cur.phase_label || '正在上传'"
+          :aria-valuemin="hasPercent(cur) ? 0 : undefined"
+          :aria-valuemax="hasPercent(cur) ? 100 : undefined"
+          :aria-valuenow="hasPercent(cur) ? cur.percent : undefined"
         >
-          <span class="du-progress-bar" :style="currentProgressStyle"></span>
+          <span class="du-progress-bar" :style="progressStyle(cur)"></span>
         </div>
         <div class="du-uploading-foot">
           <span class="du-uploading-amount">
-            <template v-if="currentHasPercent">
-              <strong v-if="state.current.percent_text" class="du-uploading-percent">
-                {{ state.current.percent_text }}
+            <template v-if="hasPercent(cur)">
+              <strong v-if="cur.percent_text" class="du-uploading-percent">
+                {{ cur.percent_text }}
               </strong>
-              <span v-if="state.current.uploaded_text">{{ state.current.uploaded_text }}</span>
+              <span v-if="cur.uploaded_text">{{ cur.uploaded_text }}</span>
             </template>
-            <span v-else>{{ state.current.phase_note || '正在校验文件，完成后开始上传' }}</span>
+            <span v-else>{{ cur.phase_note || '正在校验文件，完成后开始上传' }}</span>
           </span>
-          <span v-if="state.current.speed_text" class="du-uploading-speed">
+          <span v-if="cur.speed_text" class="du-uploading-speed">
             <VIcon icon="mdi-speedometer" size="14" aria-hidden="true" />
-            <span>{{ state.current.speed_text }}</span>
+            <span>{{ cur.speed_text }}</span>
           </span>
-          <span v-else-if="state.current.phase === 'verifying' && state.current.phase_note" class="du-uploading-note">
-            {{ state.current.phase_note }}
+          <span v-else-if="cur.phase === 'verifying' && cur.phase_note" class="du-uploading-note">
+            {{ cur.phase_note }}
           </span>
         </div>
       </section>

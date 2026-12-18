@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -49,6 +50,8 @@ _HISTORY_LIMIT = 100
 _RETRY_DELAYS_SECONDS = (10 * 60, 30 * 60, 60 * 60)
 # 单个文件最大重试次数
 _MAX_RETRIES = len(_RETRY_DELAYS_SECONDS)
+# 同一轮扫描内允许同时上传的文件数
+_MAX_CONCURRENT_UPLOADS = 2
 # 配置项取值范围
 _MIN_DELAY_MINUTES = 1
 _MAX_DELAY_MINUTES = 10080
@@ -403,7 +406,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.13"
+    plugin_version = "0.5.14"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -431,8 +434,12 @@ class DelayedUpload115(_PluginBase):
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
     _state: Optional[Dict[str, Any]] = None
-    # 当前上传进度采样（路径、上次百分比、采样时间、速度）
-    _upload_track: Optional[Dict[str, Any]] = None
+    # 上传线程安全保护与运行态跟踪
+    _upload_lock: Optional[threading.Lock] = None
+    # 正在上传中的文件：path -> {path, name, started, size, root, rel_parent, target}
+    _active_uploads: Optional[Dict[str, Dict[str, Any]]] = None
+    # 每个上传文件的速度采样：path -> {percent, time, speed}
+    _speed_tracks: Optional[Dict[str, Dict[str, Any]]] = None
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -476,6 +483,9 @@ class DelayedUpload115(_PluginBase):
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
         self._scan_lock = threading.Lock()
+        self._upload_lock = threading.Lock()
+        self._active_uploads = {}
+        self._speed_tracks = {}
         self._state = self._load_state() if self._mappings else None
         for mapping in self._mappings:
             local_dir = mapping["local"]
@@ -840,6 +850,102 @@ class DelayedUpload115(_PluginBase):
             },
         ]
 
+    def _register_active_upload(self, info: Dict[str, Any]) -> None:
+        """
+        登记一个正在上传的文件，供状态接口向前端展示并发上传进度。
+
+        :param info: 上传信息（路径、文件名、开始时间、大小与目标目录等）
+        """
+        active = self._active_uploads
+        if active is None:
+            return
+        path = str(info.get("path") or "")
+        if not path:
+            return
+        lock = self._upload_lock
+        if lock is None:
+            active[path] = info
+            return
+        with lock:
+            active[path] = info
+
+    def _unregister_active_upload(self, path: str) -> None:
+        """
+        注销已结束上传的文件。
+
+        :param path: 本地文件绝对路径
+        """
+        active = self._active_uploads
+        if active is None:
+            return
+        lock = self._upload_lock
+        if lock is None:
+            active.pop(path, None)
+            return
+        with lock:
+            active.pop(path, None)
+
+    def _clear_upload_state(self) -> None:
+        """
+        清空运行中的上传跟踪与速度采样（扫描异常结束时兜底）。
+        """
+        active = self._active_uploads
+        tracks = self._speed_tracks
+        lock = self._upload_lock
+        if lock is None:
+            if isinstance(active, dict):
+                active.clear()
+            if isinstance(tracks, dict):
+                tracks.clear()
+            return
+        with lock:
+            if isinstance(active, dict):
+                active.clear()
+            if isinstance(tracks, dict):
+                tracks.clear()
+
+    def _active_upload_snapshot(self) -> List[Dict[str, Any]]:
+        """
+        获取当前正在上传的文件列表快照（按开始时间排序）。
+
+        :return: 上传信息字典列表
+        """
+        active = self._active_uploads
+        if not active:
+            return []
+        lock = self._upload_lock
+        if lock is None:
+            items = [dict(item) for item in active.values()]
+        else:
+            with lock:
+                items = [dict(item) for item in active.values()]
+        items.sort(key=lambda item: float(item.get("started") or 0))
+        return items
+
+    @staticmethod
+    def _update_speed_track(
+        tracks: Dict[str, Dict[str, Any]], path: str, percent: float, size: int, now: float
+    ) -> None:
+        """
+        根据相邻两次进度采样更新某个文件的上传速度。
+
+        :param tracks: 各文件的速度采样字典
+        :param path: 本地文件绝对路径
+        :param percent: 当前百分比（0-100）
+        :param size: 文件大小（字节）
+        :param now: 当前时间戳（秒）
+        """
+        track = tracks.get(path)
+        if not isinstance(track, dict):
+            tracks[path] = {"percent": percent, "time": now, "speed": 0.0}
+            return
+        prev_percent = float(track.get("percent") or 0)
+        prev_time = float(track.get("time") or now)
+        if percent > prev_percent and now > prev_time:
+            track["speed"] = (percent - prev_percent) / 100.0 * size / (now - prev_time)
+            track["percent"] = percent
+            track["time"] = now
+
     def _upload_activity(self, path: str, size: int, now: float) -> Dict[str, Any]:
         """
         结合传输进度快照判断当前处于校验还是上传阶段，并计算已上传量与速度。
@@ -873,20 +979,18 @@ class DelayedUpload115(_PluginBase):
                 uploaded = int(size * percent / 100)
                 uploaded_text = f"{_format_size(uploaded)} / {_format_size(size)}"
         if phase == "uploading" and percent is not None and size > 0:
-            track = self._upload_track
-            if not isinstance(track, dict) or track.get("path") != path:
-                track = {"path": path, "percent": percent, "time": now, "speed": 0.0}
-                self._upload_track = track
+            tracks = self._speed_tracks
+            if tracks is None:
+                tracks = {}
+                self._speed_tracks = tracks
+            lock = self._upload_lock
+            if lock is None:
+                self._update_speed_track(tracks, path, percent, size, now)
             else:
-                prev_percent = float(track.get("percent") or 0)
-                prev_time = float(track.get("time") or now)
-                if percent > prev_percent and now > prev_time:
-                    track["speed"] = (
-                        (percent - prev_percent) / 100.0 * size / (now - prev_time)
-                    )
-                    track["percent"] = percent
-                    track["time"] = now
-            speed_text = _format_speed(track.get("speed"))
+                with lock:
+                    self._update_speed_track(tracks, path, percent, size, now)
+            track = tracks.get(path)
+            speed_text = _format_speed(track.get("speed") if isinstance(track, dict) else 0)
 
         phase_label, phase_tone, phase_note = _UPLOAD_PHASE_META[phase]
         return {
@@ -898,6 +1002,45 @@ class DelayedUpload115(_PluginBase):
             "percent_text": percent_text,
             "uploaded_text": uploaded_text,
             "speed_text": speed_text,
+        }
+
+    def _current_info(self, current: Dict[str, Any], now: float) -> Dict[str, Any]:
+        """
+        将单个正在上传的文件信息整理为前端展示所需的字段。
+
+        :param current: 正在上传的文件记录
+        :param now: 当前时间戳（秒）
+        :return: 前端上传卡片展示信息
+        """
+        started = float(current.get("started") or now)
+        current_path = Path(str(current.get("path")))
+        cur_root = current.get("root")
+        cur_rel = current.get("rel_parent")
+        if cur_rel is None:
+            cur_rel = self._relative_parent(current_path, cur_root)
+        cur_target = current.get("target")
+        if not cur_target:
+            cur_mapping = self._mapping_for_root(cur_root) or self._mapping_for_path(
+                current_path
+            )
+            cur_target = cur_mapping["target"] if cur_mapping else "/"
+        dest_folder = PurePosixPath(cur_target)
+        if self._keep_structure and cur_rel:
+            dest_folder = dest_folder / cur_rel
+        cur_size = int(current.get("size") or 0)
+        if cur_size <= 0:
+            try:
+                cur_size = current_path.stat().st_size
+            except OSError:
+                cur_size = 0
+        activity = self._upload_activity(str(current.get("path")), cur_size, now)
+        return {
+            "key": str(current.get("path") or ""),
+            "name": current_path.name,
+            "dest": (dest_folder / current_path.name).as_posix(),
+            "elapsed": _format_duration(now - started),
+            "size_text": _format_size(cur_size) if cur_size > 0 else "",
+            **activity,
         }
 
     def api_state(self) -> Dict[str, Any]:
@@ -1088,37 +1231,13 @@ class DelayedUpload115(_PluginBase):
                 }
             )
 
-        current_info = None
-        if current and current.get("path"):
-            started = float(current.get("started") or now)
-            current_path = Path(str(current.get("path")))
-            cur_root = current.get("root")
-            cur_rel = current.get("rel_parent")
-            if cur_rel is None:
-                cur_rel = self._relative_parent(current_path, cur_root)
-            cur_target = current.get("target")
-            if not cur_target:
-                cur_mapping = self._mapping_for_root(cur_root) or self._mapping_for_path(
-                    current_path
-                )
-                cur_target = cur_mapping["target"] if cur_mapping else "/"
-            dest_folder = PurePosixPath(cur_target)
-            if self._keep_structure and cur_rel:
-                dest_folder = dest_folder / cur_rel
-            cur_size = int(current.get("size") or 0)
-            if cur_size <= 0:
-                try:
-                    cur_size = current_path.stat().st_size
-                except OSError:
-                    cur_size = 0
-            activity = self._upload_activity(str(current.get("path")), cur_size, now)
-            current_info = {
-                "name": current_path.name,
-                "dest": (dest_folder / current_path.name).as_posix(),
-                "elapsed": _format_duration(now - started),
-                "size_text": _format_size(cur_size) if cur_size > 0 else "",
-                **activity,
-            }
+        currents = [
+            self._current_info(item, now) for item in self._active_upload_snapshot()
+        ]
+        if not currents and current and current.get("path"):
+            # 兼容旧状态文件里尚未结束的上传记录
+            currents = [self._current_info(current, now)]
+        current_info = currents[0] if currents else None
 
         return {
             "success": True,
@@ -1142,6 +1261,7 @@ class DelayedUpload115(_PluginBase):
                     "failed": len(failed_files),
                 },
                 "current": current_info,
+                "currents": currents,
                 "settings": {
                     "delay_minutes": self._delay_minutes,
                     "stable_seconds": self._stable_seconds,
@@ -1384,6 +1504,7 @@ class DelayedUpload115(_PluginBase):
             self._scan_once(time.time())
         except Exception as err:  # pylint: disable=broad-except
             logger.error(f"【115延迟上传】扫描异常: {err}")
+            self._clear_upload_state()
             state = self._state
             if isinstance(state, dict):
                 state["last_error"] = f"扫描异常: {err}"
@@ -1577,12 +1698,30 @@ class DelayedUpload115(_PluginBase):
             ),
             key=lambda path: float(pending[path].get("due_at", 0)),
         )
-        # 本轮所有到期文件按到期时间顺序依次上传，整批上传结束后合并推送一条通知
+        # 本轮到期文件按到期时间顺序上传，最多同时并发 2 个；整批结束后合并推送一条通知
         events: List[Dict[str, Any]] = []
-        for path in due_paths:
-            event = self._process_upload(path, pending[path], state, now)
-            if event:
-                events.append(event)
+        if due_paths:
+            workers = min(_MAX_CONCURRENT_UPLOADS, len(due_paths))
+            if workers <= 1:
+                results = [
+                    (path, self._perform_upload(path, pending[path]))
+                    for path in due_paths
+                ]
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=workers, thread_name_prefix="du115-upload"
+                ) as pool:
+                    futures = {
+                        path: pool.submit(self._perform_upload, path, pending[path])
+                        for path in due_paths
+                    }
+                    results = [(path, futures[path].result()) for path in due_paths]
+            for path, result in results:
+                event = self._apply_upload_result(
+                    path, pending[path], state, result, now
+                )
+                if event:
+                    events.append(event)
 
         state["last_scan"] = now
         state["last_error"] = "；".join(errors)
@@ -1646,35 +1785,27 @@ class DelayedUpload115(_PluginBase):
             return ""
         return "" if rel == Path(".") else rel.as_posix()
 
-    def _process_upload(
-        self, path: str, item: Dict[str, Any], state: Dict[str, Any], now: float
-    ) -> Optional[Dict[str, Any]]:
+    def _perform_upload(self, path: str, item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """
-        对单个到期文件执行上传，并根据结果更新待上传队列、失败记录与历史。
+        执行单个到期文件的上传（可在工作线程中并发调用），不修改共享状态。
 
         :param path: 本地文件绝对路径
         :param item: 待上传条目
-        :param state: 插件状态字典
-        :param now: 当前时间戳（秒）
-        :return: 本次上传产生的结果事件；未发生上传结果变化时返回 None
+        :return: 上传结果字典；文件已不存在或发生变化时返回包含对应标记的字典
         """
         local_path = Path(path)
         try:
             stat = local_path.stat()
         except OSError:
-            state["pending"].pop(path, None)
-            return None
+            return {"path": path, "missing": True}
         fingerprint = _fingerprint(stat.st_size, stat.st_mtime)
         if fingerprint != _fingerprint(item.get("size"), item.get("mtime")):
-            # 上传前发现文件仍有变化，回到延迟计时
-            item.update(
-                size=stat.st_size,
-                mtime=stat.st_mtime,
-                due_at=now + self._delay_minutes * 60,
-                last_error="",
-            )
-            logger.info(f"【115延迟上传】{local_path.name} 在等待期间发生变化，重新计算延迟")
-            return None
+            return {
+                "path": path,
+                "changed": True,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+            }
 
         root_str = str(item.get("root") or self._root_for_path(path) or "")
         rel_parent = (
@@ -1684,23 +1815,100 @@ class DelayedUpload115(_PluginBase):
         )
         mapping = self._mapping_for_root(root_str) or self._mapping_for_path(path)
         target_folder = mapping["target"] if mapping else self._target_folder
-        state["current"] = {
+        self._register_active_upload(
+            {
+                "path": path,
+                "name": local_path.name,
+                "started": time.time(),
+                "size": stat.st_size,
+                "root": root_str,
+                "rel_parent": rel_parent,
+                "target": target_folder,
+            }
+        )
+        _reset_upload_progress(path)
+        upload_started = time.time()
+        try:
+            try:
+                status, message = self._upload_to_115(
+                    local_path, rel_parent, target_folder
+                )
+            except Exception as err:  # pylint: disable=broad-except
+                status, message = "failed", f"上传到 115 异常: {err}"
+        finally:
+            elapsed_seconds = max(0.0, time.time() - upload_started)
+            self._unregister_active_upload(path)
+        return {
             "path": path,
-            "name": local_path.name,
-            "started": time.time(),
+            "status": status,
+            "message": message,
+            "elapsed": round(elapsed_seconds, 2),
             "size": stat.st_size,
+            "mtime": stat.st_mtime,
             "root": root_str,
             "rel_parent": rel_parent,
-            "target": target_folder,
         }
-        self._upload_track = None
-        _reset_upload_progress(path)
-        self.save_data(_STATE_KEY, state)
 
-        upload_started = time.time()
-        status, message = self._upload_to_115(local_path, rel_parent, target_folder)
-        elapsed_seconds = max(0.0, time.time() - upload_started)
-        state["current"] = None
+    def _process_upload(
+        self, path: str, item: Dict[str, Any], state: Dict[str, Any], now: float
+    ) -> Optional[Dict[str, Any]]:
+        """
+        对单个到期文件执行上传并应用结果（串行便捷入口）。
+
+        :param path: 本地文件绝对路径
+        :param item: 待上传条目
+        :param state: 插件状态字典
+        :param now: 当前时间戳（秒）
+        :return: 本次上传产生的结果事件；未发生上传结果变化时返回 None
+        """
+        result = self._perform_upload(path, item)
+        return self._apply_upload_result(path, item, state, result, now)
+
+    def _apply_upload_result(
+        self,
+        path: str,
+        item: Dict[str, Any],
+        state: Dict[str, Any],
+        result: Optional[Dict[str, Any]],
+        now: float,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        根据上传结果更新待上传队列、失败记录与历史并持久化状态。
+
+        :param path: 本地文件绝对路径
+        :param item: 待上传条目
+        :param state: 插件状态字典
+        :param result: `_perform_upload` 返回的结果
+        :param now: 当前时间戳（秒）
+        :return: 本次上传产生的结果事件；未发生上传结果变化时返回 None
+        """
+        if not result:
+            return None
+        local_path = Path(path)
+        if result.get("missing"):
+            state["pending"].pop(path, None)
+            return None
+        if result.get("changed"):
+            # 上传前发现文件仍有变化，回到延迟计时
+            item.update(
+                size=result["size"],
+                mtime=result["mtime"],
+                due_at=now + self._delay_minutes * 60,
+                last_error="",
+            )
+            logger.info(f"【115延迟上传】{local_path.name} 在等待期间发生变化，重新计算延迟")
+            return None
+
+        status = str(result.get("status") or "failed")
+        message = str(result.get("message") or "")
+        elapsed = result.get("elapsed")
+        if elapsed is None:
+            elapsed = 0.0
+        size = int(result.get("size") or 0)
+        mtime_value = result.get("mtime")
+        root_str = str(result.get("root") or "")
+        rel_parent = str(result.get("rel_parent") or "")
+        fingerprint = _fingerprint(size, mtime_value)
 
         entry: Dict[str, Any] = {
             "time": now,
@@ -1708,7 +1916,7 @@ class DelayedUpload115(_PluginBase):
             "name": local_path.name,
             "action": "failed",
             "message": message,
-            "elapsed": round(elapsed_seconds, 2),
+            "elapsed": elapsed,
         }
         event: Dict[str, Any] = {
             "action": "failed",
@@ -1744,8 +1952,8 @@ class DelayedUpload115(_PluginBase):
                 "name": local_path.name,
                 "message": message,
                 "time": now,
-                "size": stat.st_size,
-                "mtime": stat.st_mtime,
+                "size": size,
+                "mtime": mtime_value,
                 "root": root_str,
                 "kind": "uncertain",
             }
@@ -1767,8 +1975,8 @@ class DelayedUpload115(_PluginBase):
                     "name": local_path.name,
                     "message": message,
                     "time": now,
-                    "size": stat.st_size,
-                    "mtime": stat.st_mtime,
+                    "size": size,
+                    "mtime": mtime_value,
                     "root": root_str,
                     "kind": "failed",
                 }
