@@ -308,7 +308,7 @@ onMounted(() => {
           </div>
           <div class="du-option">
             <div class="du-option-text">
-              <div class="du-option-label">只秒传</div>
+              <div class="du-option-label">仅秒传</div>
               <div class="du-option-hint">只尝试 115 秒传，云端无相同文件时不实际传输</div>
             </div>
             <VSwitch v-model="draft.rapid_only" :color="ACCENT" hide-details density="compact" />
@@ -344,7 +344,7 @@ onMounted(() => {
         工作方式：按「目录映射」逐行监控本地目录，文件稳定后延迟指定时间，上传到该目录对应的 115
         目标文件夹（保留子目录结构时拼接相对子目录，同名跳过）。依赖系统设置中已登录的 115 存储；失败自动重试
         3 次（分别等待 30 分钟、1.5 小时、3 小时），超过上限的文件会在详情页列出，替换文件后可重新触发。
-        开启「只秒传」后只尝试 115 秒传、不实际传输文件内容，云端无相同文件时按失败处理并重试。
+        开启「仅秒传」后只尝试 115 秒传、不实际传输文件内容，云端无相同文件时按失败处理并重试。
       </div>
     </div>
 

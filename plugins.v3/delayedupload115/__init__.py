@@ -400,7 +400,7 @@ class DelayedUpload115(_PluginBase):
     """
     监控本地文件夹并将新增文件延迟上传到 115 指定文件夹。
 
-    支持「只秒传」模式：仅尝试 115 秒传，不实际传输文件内容。
+    支持「仅秒传」模式：仅尝试 115 秒传，不实际传输文件内容。
     """
 
     plugin_name = "115延迟上传"
@@ -409,7 +409,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.19"
+    plugin_version = "0.5.20"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -427,7 +427,7 @@ class DelayedUpload115(_PluginBase):
     _keep_structure: bool = True
     _delete_after_upload: bool = False
     _upload_existing: bool = False
-    # 只秒传模式：开启后只尝试 115 秒传，不实际传输文件内容
+    # 仅秒传模式：开启后只尝试 115 秒传，不实际传输文件内容
     _rapid_only: bool = False
     # 一次性开关：保存配置后立即执行一轮扫描，随后自动关闭
     _onlyonce: bool = False
@@ -1352,7 +1352,7 @@ class DelayedUpload115(_PluginBase):
             ("保留子目录结构", "是" if self._keep_structure else "否"),
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
-            ("只秒传模式", "是" if self._rapid_only else "否"),
+            ("仅秒传模式", "是" if self._rapid_only else "否"),
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
         ]
@@ -2215,7 +2215,7 @@ class DelayedUpload115(_PluginBase):
             logger.debug(f"【115延迟上传】查询目标文件是否存在失败 {remote_path}: {err}")
 
         if self._rapid_only:
-            # 只秒传模式：不实际传输文件内容，云端没有相同文件时按失败处理
+            # 仅秒传模式：不实际传输文件内容，云端没有相同文件时按失败处理
             return self._rapid_upload_only(u115, dir_item, local_path, remote_path)
         try:
             uploaded = u115.upload(dir_item, local_path, local_path.name)
@@ -2266,7 +2266,7 @@ class DelayedUpload115(_PluginBase):
         """
         request_api = getattr(u115, "_request_api", None)
         if not callable(request_api):
-            return "failed", "当前 115 存储客户端不支持只秒传"
+            return "failed", "当前 115 存储客户端不支持仅秒传"
         try:
             init_data: Dict[str, Any] = {
                 "file_name": local_path.name,
@@ -2318,13 +2318,13 @@ class DelayedUpload115(_PluginBase):
 
             if init_result.get("status") == 2:
                 logger.info(
-                    f"【115延迟上传】只秒传成功: {local_path.name} -> "
+                    f"【115延迟上传】仅秒传成功: {local_path.name} -> "
                     f"{remote_path.as_posix()}"
                 )
                 return "uploaded", remote_path.as_posix()
             return (
                 "failed",
-                f"只秒传模式：115 云端没有相同文件，未实际上传（{remote_path.as_posix()}）",
+                f"仅秒传模式：115 云端没有相同文件，未实际上传（{remote_path.as_posix()}）",
             )
         except Exception as err:  # pylint: disable=broad-except
             return "failed", f"115 秒传校验异常: {err}"

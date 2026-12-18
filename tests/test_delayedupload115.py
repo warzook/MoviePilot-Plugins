@@ -703,7 +703,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
     assert "延迟上传" in labels and len(labels) == 11
-    assert "只秒传模式" in labels
+    assert "仅秒传模式" in labels
 
 
 def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path):
@@ -1542,7 +1542,7 @@ class RapidFakeU115(FakeU115):
 
 
 def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
-    """只秒传模式命中时直接完成，不调用普通上传，并提交正确的秒传校验参数。"""
+    """仅秒传模式命中时直接完成，不调用普通上传，并提交正确的秒传校验参数。"""
     target = tmp_path / "rapid.mkv"
     write_file(target, b"abc", mtime=1000)
     fake = RapidFakeU115()
@@ -1576,7 +1576,7 @@ def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
     payload = plugin.api_state()["data"]
     assert payload["settings"]["rapid_only"] is True
     rows = {row["label"]: row["value"] for row in payload["config_rows"]}
-    assert rows["只秒传模式"] == "是"
+    assert rows["仅秒传模式"] == "是"
 
 
 def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
@@ -1617,7 +1617,7 @@ def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
 
 
 def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
-    """只秒传未命中云端文件时不实际上传，按失败重试 30 分钟/1.5 小时/3 小时后退入失败列表。"""
+    """仅秒传未命中云端文件时不实际上传，按失败重试 30 分钟/1.5 小时/3 小时后退入失败列表。"""
     target = tmp_path / "miss.mkv"
     write_file(target, b"miss", mtime=1000)
     miss = {"state": True, "data": {"status": 0}}
@@ -1632,7 +1632,7 @@ def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
     assert item["due_at"] == 2160 + 1800
-    assert "只秒传模式" in item["last_error"]
+    assert "仅秒传模式" in item["last_error"]
     assert fake.uploaded == []
     assert store["state"]["history"][-1]["action"] == "failed"
 
@@ -1645,7 +1645,7 @@ def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
     assert state["failed"][str(target)]["kind"] == "failed"
-    assert "只秒传模式" in state["failed"][str(target)]["message"]
+    assert "仅秒传模式" in state["failed"][str(target)]["message"]
     assert len(fake.init_calls) == 4
     assert fake.uploaded == []
 
@@ -1666,7 +1666,7 @@ def test_rapid_only_client_without_api_reports_failure(plugin_factory, tmp_path)
     assert fake.uploaded == []
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
-    assert item["last_error"] == "当前 115 存储客户端不支持只秒传"
+    assert item["last_error"] == "当前 115 存储客户端不支持仅秒传"
 
 
 def test_reinit_while_uploading_keeps_two_workers(
