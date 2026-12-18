@@ -179,6 +179,20 @@ def _is_risk_limit_message(message: str) -> bool:
     return any(hint in text for hint in _RISK_LIMIT_HINTS)
 
 
+def _u115_cooldown_until(client: Any) -> float:
+    """
+    读取 MoviePilot 内置 115 适配器的风控冷却截止时间（未冷却或字段不存在返回 0）。
+
+    :param client: 115 存储适配器实例
+    :return: 冷却截止时间戳（秒）；未处于冷却中返回 0.0
+    """
+    try:
+        until = float(getattr(client, "_limit_until", 0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return until if until > time.time() else 0.0
+
+
 def _create_u115_client() -> Any:
     """
     延迟导入并创建 115 存储适配器实例（WeakSingleton，与 MoviePilot 共用同一实例）。
@@ -501,7 +515,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.23"
+    plugin_version = "0.5.25"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -2031,6 +2045,21 @@ class DelayedUpload115(_PluginBase):
         finally:
             elapsed_seconds = max(0.0, time.time() - upload_started)
             self._unregister_active_upload(path)
+        if status == "deferred":
+            # 115 风控冷却中：不视为失败，仅顺延到期时间且不消耗重试次数
+            try:
+                pause_until = float(message or 0.0)
+            except (TypeError, ValueError):
+                pause_until = 0.0
+            return {
+                "path": path,
+                "deferred": True,
+                "pause_until": pause_until,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+                "root": root_str,
+                "rel_parent": rel_parent,
+            }
         return {
             "path": path,
             "status": status,
@@ -2089,6 +2118,7 @@ class DelayedUpload115(_PluginBase):
             if isinstance(target, dict):
                 if float(target.get("due_at", 0)) < pause_until:
                     target["due_at"] = pause_until
+            self.save_data(_STATE_KEY, state)
             return None
         if result.get("changed"):
             # 上传前发现文件仍有变化，回到延迟计时
@@ -2432,6 +2462,13 @@ class DelayedUpload115(_PluginBase):
         except Exception as err:  # pylint: disable=broad-except
             return "failed", f"115 授权检查失败: {err}"
 
+        cooldown_until = _u115_cooldown_until(u115)
+        if cooldown_until > 0:
+            # MoviePilot 内置 115 适配器触发风控冷却：顺延任务，不再发请求消耗重试
+            if cooldown_until > float(self._risk_pause_until or 0.0):
+                self._risk_pause_until = cooldown_until
+            return "deferred", str(cooldown_until)
+
         folder = PurePosixPath(target_folder or self._target_folder)
         if self._keep_structure and rel_parent:
             folder = folder / rel_parent
@@ -2447,6 +2484,11 @@ class DelayedUpload115(_PluginBase):
             try:
                 dir_item = u115.get_folder(Path(folder_str))
             except Exception as err:  # pylint: disable=broad-except
+                cooldown_until = _u115_cooldown_until(u115)
+                if cooldown_until > 0:
+                    if cooldown_until > float(self._risk_pause_until or 0.0):
+                        self._risk_pause_until = cooldown_until
+                    return "deferred", str(cooldown_until)
                 return "failed", f"获取 115 目标目录失败（{folder_str}）: {err}"
             if (
                 dir_item
@@ -2455,6 +2497,11 @@ class DelayedUpload115(_PluginBase):
             ):
                 self._store_cached_folder(folder_str, dir_item)
         if not dir_item or getattr(dir_item, "type", None) != "dir":
+            cooldown_until = _u115_cooldown_until(u115)
+            if cooldown_until > 0:
+                if cooldown_until > float(self._risk_pause_until or 0.0):
+                    self._risk_pause_until = cooldown_until
+                return "deferred", str(cooldown_until)
             return "failed", f"115 目标目录不可用: {folder_str}"
         if folder_str != "/" and not getattr(dir_item, "fileid", None):
             return "failed", f"115 目标目录缺少文件标识: {folder_str}"

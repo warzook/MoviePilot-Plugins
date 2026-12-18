@@ -376,7 +376,7 @@ onBeforeUnmount(() => {
           class="du-progress"
           :class="{
             'du-progress--determinate': hasPercent(cur),
-            'du-progress--verifying': cur.phase === 'verifying',
+            'du-progress--warning': cur.phase === 'checking' || cur.phase === 'verifying',
           }"
           role="progressbar"
           :aria-label="cur.phase_label || '正在上传'"

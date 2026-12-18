@@ -1900,3 +1900,49 @@ def test_risk_limit_error_pauses_uploads(plugin_factory, tmp_path, monkeypatch):
     plugin._state["pending"][str(target)]["due_at"] = now_real - 1
     plugin._scan_once(now_real + 1)
     assert len(fake.uploaded) == 1
+
+
+def test_main_client_cooldown_defers_upload(plugin_factory, tmp_path):
+    """MoviePilot 内置 115 适配器风控冷却期间：到期任务顺延，不请求目录也不消耗重试。"""
+    fake = FakeU115()
+    target = tmp_path / "a.mkv"
+    write_file(target, b"x", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    base = time.time()
+    plugin._scan_once(base)
+    plugin._scan_once(base + 10)
+    item = plugin._state["pending"][str(target)]
+    assert mod._u115_cooldown_until(fake) == 0.0
+
+    until = time.time() + 900
+    fake._limit_until = until
+    assert mod._u115_cooldown_until(fake) == until
+    plugin._process_upload(str(target), item, plugin._state, time.time())
+
+    assert fake.uploaded == []
+    assert fake.folders == []
+    assert plugin._state["pending"][str(target)]["attempts"] == 0
+    assert plugin._state["pending"][str(target)]["due_at"] >= until
+    assert plugin._risk_pause_until == until
+    data = plugin.api_state()["data"]
+    assert data["status"] == "cooldown"
+    assert data["status_label"] == "风控冷却"
+
+    # 目录解析抛错但主程序同时处于冷却：按顺延处理而非失败
+    plugin._risk_pause_until = 0.0
+    plugin._state["pending"][str(target)]["due_at"] = 0
+    until2 = time.time() + 1800
+    fake._limit_until = until2
+
+    def _raise(_path):
+        raise FileNotFoundError("【115】/待整理 检索出错！")
+
+    fake.get_folder = _raise
+    plugin._process_upload(
+        str(target), plugin._state["pending"][str(target)], plugin._state, time.time()
+    )
+    assert plugin._state["pending"][str(target)]["attempts"] == 0
+    assert plugin._state["pending"][str(target)]["due_at"] >= until2
+    assert plugin._risk_pause_until == until2

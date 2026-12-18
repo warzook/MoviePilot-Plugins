@@ -670,7 +670,7 @@
   animation: du-sheen 1.8s ease-in-out infinite;
 }
 
-.du-progress--verifying .du-progress-bar {
+.du-progress--warning .du-progress-bar {
   background: rgb(var(--v-theme-warning, 217, 119, 6));
 }
 
@@ -714,7 +714,7 @@
   white-space: nowrap;
 }
 
-.du-shell.du-dark .du-progress--verifying .du-progress-bar {
+.du-shell.du-dark .du-progress--warning .du-progress-bar {
   background: #fbbf24;
 }
 
