@@ -262,7 +262,13 @@ onBeforeUnmount(() => {
       <section class="du-card du-hero">
         <div class="du-hero-top">
           <div class="du-status">
-            <span class="du-status-dot" :class="'du-dot--' + state.status_tone"></span>
+            <span
+              class="du-status-dot"
+              :class="[
+                'du-dot--' + state.status_tone,
+                { 'du-status-dot--live': state.status === 'monitoring' },
+              ]"
+            ></span>
             <div class="du-status-text">
               <div class="du-status-title">{{ state.status_label }}</div>
               <div class="du-status-sub">{{ heroSub }}</div>
