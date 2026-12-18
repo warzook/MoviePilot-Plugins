@@ -49,27 +49,47 @@
   --du-sticky-bg: rgba(24, 28, 34, 0.92);
 }
 
-.du-shell.du-dark .du-dot--success,
-.du-shell.du-dark .du-metric--success {
+.du-shell.du-dark .du-dot--success {
   --du-tone: #4ade80;
   --du-tone-soft: rgba(74, 222, 128, 0.16);
 }
 
-.du-shell.du-dark .du-dot--info,
-.du-shell.du-dark .du-metric--info {
+.du-shell.du-dark .du-dot--info {
   --du-tone: #60a5fa;
   --du-tone-soft: rgba(96, 165, 250, 0.16);
 }
 
-.du-shell.du-dark .du-dot--warning,
+.du-shell.du-dark .du-dot--warning {
+  --du-tone: #fbbf24;
+  --du-tone-soft: rgba(251, 191, 36, 0.16);
+}
+
+.du-shell.du-dark .du-metric--success {
+  --du-tone: #4ade80;
+  --du-tone-soft: rgba(74, 222, 128, 0.16);
+  --du-tone-bg: rgba(74, 222, 128, 0.1);
+  --du-tone-border: rgba(74, 222, 128, 0.24);
+}
+
+.du-shell.du-dark .du-metric--info {
+  --du-tone: #60a5fa;
+  --du-tone-soft: rgba(96, 165, 250, 0.16);
+  --du-tone-bg: rgba(96, 165, 250, 0.1);
+  --du-tone-border: rgba(96, 165, 250, 0.24);
+}
+
 .du-shell.du-dark .du-metric--warning {
   --du-tone: #fbbf24;
   --du-tone-soft: rgba(251, 191, 36, 0.16);
+  --du-tone-bg: rgba(251, 191, 36, 0.1);
+  --du-tone-border: rgba(251, 191, 36, 0.26);
 }
 
 .du-shell.du-dark .du-metric--error {
   --du-tone: #f87171;
   --du-tone-soft: rgba(248, 113, 113, 0.16);
+  --du-tone-bg: rgba(248, 113, 113, 0.1);
+  --du-tone-border: rgba(248, 113, 113, 0.24);
 }
 
 .du-shell.du-dark .du-chip--success {
@@ -404,31 +424,41 @@
 .du-metric {
   --du-tone: var(--du-ink-2);
   --du-tone-soft: var(--du-tile);
+  --du-tone-bg: var(--du-tile);
+  --du-tone-border: var(--du-border);
   min-width: 0;
   padding: 12px;
   border-radius: 14px;
-  border: 1px solid var(--du-border);
-  background: var(--du-tile);
+  border: 1px solid var(--du-tone-border);
+  background: var(--du-tone-bg);
 }
 
 .du-metric--success {
   --du-tone: rgb(var(--v-theme-success, 22, 163, 74));
   --du-tone-soft: rgba(var(--v-theme-success, 22, 163, 74), 0.13);
+  --du-tone-bg: rgba(var(--v-theme-success, 22, 163, 74), 0.07);
+  --du-tone-border: rgba(var(--v-theme-success, 22, 163, 74), 0.22);
 }
 
 .du-metric--info {
   --du-tone: rgb(var(--v-theme-info, 37, 99, 235));
   --du-tone-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.13);
+  --du-tone-bg: rgba(var(--v-theme-info, 37, 99, 235), 0.06);
+  --du-tone-border: rgba(var(--v-theme-info, 37, 99, 235), 0.2);
 }
 
 .du-metric--warning {
   --du-tone: rgb(var(--v-theme-warning, 217, 119, 6));
   --du-tone-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.14);
+  --du-tone-bg: rgba(var(--v-theme-warning, 217, 119, 6), 0.08);
+  --du-tone-border: rgba(var(--v-theme-warning, 217, 119, 6), 0.24);
 }
 
 .du-metric--error {
   --du-tone: rgb(var(--v-theme-error, 220, 38, 38));
   --du-tone-soft: rgba(var(--v-theme-error, 220, 38, 38), 0.12);
+  --du-tone-bg: rgba(var(--v-theme-error, 220, 38, 38), 0.06);
+  --du-tone-border: rgba(var(--v-theme-error, 220, 38, 38), 0.2);
 }
 
 .du-metric-head {
