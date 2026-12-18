@@ -60,6 +60,22 @@ _MIN_STABLE_SECONDS = 0
 _MAX_STABLE_SECONDS = 3600
 _MIN_SCAN_MINUTES = 1
 _MAX_SCAN_MINUTES = 60
+_MIN_QPS_LIMIT = 1
+_MAX_QPS_LIMIT = 10
+_DEFAULT_QPS_LIMIT = 1
+# 115 目标目录解析结果缓存有效期（秒）
+_FOLDER_CACHE_TTL = 300.0
+# 触发 115 风控/限流后的冷却暂停时长（秒）
+_RISK_COOLDOWN_SECONDS = 600
+# 115 风控/限流相关错误关键字
+_RISK_LIMIT_HINTS = (
+    "已达到当前访问上限",
+    "访问上限",
+    "触发限流",
+    "检索出错",
+    "请求过于频繁",
+    "请求频率过高",
+)
 # 忽略的隐藏目录/系统目录名
 _IGNORED_DIR_NAMES = {
     "@eaDir",
@@ -88,6 +104,81 @@ _IGNORED_SUFFIXES = (
 )
 
 
+class _QpsLimiter:
+    """
+    简单 QPS 限速器：保证相邻调用间隔不小于 1/qps 秒。
+    """
+
+    def __init__(self, qps: float = _DEFAULT_QPS_LIMIT) -> None:
+        self._lock = threading.Lock()
+        self._min_interval = 1.0 / max(float(qps), 0.1)
+        self._next_at = 0.0
+
+    def set_qps(self, qps: float) -> None:
+        """
+        更新限速速率。
+
+        :param qps: 每秒允许的最大请求数
+        """
+        with self._lock:
+            self._min_interval = 1.0 / max(float(qps), 0.1)
+
+    def acquire(self) -> None:
+        """
+        获取一个调用名额，必要时阻塞等待到允许发起下一次请求。
+        """
+        with self._lock:
+            now = time.monotonic()
+            wait = self._next_at - now
+            if wait > 0:
+                self._next_at += self._min_interval
+            else:
+                self._next_at = now + self._min_interval
+                wait = 0.0
+        if wait > 0:
+            time.sleep(wait)
+
+
+# 全局 115 开放接口限速器：插件所有请求共用，避免并发上传或失败重试时瞬时请求过多触发风控
+_API_QPS_LIMITER = _QpsLimiter(_DEFAULT_QPS_LIMIT)
+
+
+def _apply_api_throttle(client: Any) -> Any:
+    """
+    为 115 客户端实例包装 `_request_api`，在每次开放接口请求前经过全局 QPS 限速。
+
+    同一实例只包装一次；客户端未实现 `_request_api` 时原样返回。
+
+    :param client: 115 存储适配器实例
+    :return: 已包装（或原样返回）的客户端实例
+    """
+    original = getattr(client, "_request_api", None)
+    if original is None or getattr(client, "_du115_qps_wrapped", False):
+        return client
+
+    def throttled_request(*args: Any, **kwargs: Any) -> Any:
+        _API_QPS_LIMITER.acquire()
+        return original(*args, **kwargs)
+
+    try:
+        client._request_api = throttled_request
+        client._du115_qps_wrapped = True
+    except Exception:  # pylint: disable=broad-except
+        return client
+    return client
+
+
+def _is_risk_limit_message(message: str) -> bool:
+    """
+    判断上传失败信息是否由 115 风控/限流导致。
+
+    :param message: 上传结果说明
+    :return: 属于风控/限流错误时返回 True
+    """
+    text = str(message or "")
+    return any(hint in text for hint in _RISK_LIMIT_HINTS)
+
+
 def _create_u115_client() -> Any:
     """
     延迟导入并创建 115 存储适配器实例（WeakSingleton，与 MoviePilot 共用同一实例）。
@@ -96,7 +187,7 @@ def _create_u115_client() -> Any:
     """
     from app.modules.filemanager.storages.u115 import U115Pan
 
-    return U115Pan()
+    return _apply_api_throttle(U115Pan())
 
 
 def _as_bool(value: Any, default: bool = False) -> bool:
@@ -409,7 +500,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.20"
+    plugin_version = "0.5.21"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -457,6 +548,12 @@ class DelayedUpload115(_PluginBase):
     _speed_tracks: Optional[Dict[str, Dict[str, Any]]] = None
     # 上传运行时代次：stop_service 时递增，旧任务完成后不再写入状态
     _upload_generation: int = 0
+    # 115 开放接口最大 QPS（插件侧限速）
+    _qps_limit: int = _DEFAULT_QPS_LIMIT
+    # 115 目标目录解析缓存：目标目录 -> (过期时间, dir_item)
+    _folder_cache: Optional[Dict[str, Tuple[float, Any]]] = None
+    # 风控/限流暂停上传截止时间（时间戳，秒）
+    _risk_pause_until: float = 0.0
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -498,6 +595,9 @@ class DelayedUpload115(_PluginBase):
         self._delete_after_upload = _as_bool(config.get("delete_after_upload"), False)
         self._upload_existing = _as_bool(config.get("upload_existing"), False)
         self._rapid_only = _as_bool(config.get("rapid_only"), False)
+        self._qps_limit = _bounded_int(
+            config.get("qps_limit"), _DEFAULT_QPS_LIMIT, _MIN_QPS_LIMIT, _MAX_QPS_LIMIT
+        )
         self._onlyonce = _as_bool(config.get("onlyonce"))
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
@@ -515,6 +615,9 @@ class DelayedUpload115(_PluginBase):
             self._active_uploads = {}
         if self._speed_tracks is None:
             self._speed_tracks = {}
+        if self._folder_cache is None:
+            self._folder_cache = {}
+        _API_QPS_LIMITER.set_qps(self._qps_limit)
         if self._upload_executor is None:
             self._upload_executor = ThreadPoolExecutor(
                 max_workers=_MAX_CONCURRENT_UPLOADS, thread_name_prefix="du115-upload"
@@ -550,6 +653,7 @@ class DelayedUpload115(_PluginBase):
                 "delete_after_upload": self._delete_after_upload,
                 "upload_existing": self._upload_existing,
                 "rapid_only": self._rapid_only,
+                "qps_limit": self._qps_limit,
                 "notify": self._notify,
                 "rich_notify": self._rich_notify,
                 "onlyonce": False,
@@ -1087,6 +1191,8 @@ class DelayedUpload115(_PluginBase):
         raw = self.get_data(_STATE_KEY)
         state = raw if isinstance(raw, dict) else {}
         now = time.time()
+        risk_pause_until = float(self._risk_pause_until or 0.0)
+        risk_paused = risk_pause_until > now
         watching = state.get("watching") if isinstance(state.get("watching"), dict) else {}
         pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
         failed = state.get("failed") if isinstance(state.get("failed"), dict) else {}
@@ -1095,6 +1201,8 @@ class DelayedUpload115(_PluginBase):
 
         if not self._enabled:
             status_key, status_label, status_tone = "disabled", "已停用", "neutral"
+        elif risk_paused:
+            status_key, status_label, status_tone = "cooldown", "风控冷却", "warning"
         elif state.get("last_error"):
             status_key, status_label, status_tone = "warning", "最近异常", "warning"
         elif state.get("baseline_done") is not True:
@@ -1103,7 +1211,10 @@ class DelayedUpload115(_PluginBase):
             status_key, status_label, status_tone = "monitoring", "监控中", "success"
 
         pending_note = "暂无等待任务"
-        if pending:
+        if risk_paused:
+            remain_minutes = max(1, int((risk_pause_until - now + 59) // 60))
+            pending_note = f"115 风控冷却中，约 {remain_minutes} 分钟后恢复"
+        elif pending:
             due_values = [
                 float(item.get("due_at", 0))
                 for item in pending.values()
@@ -1302,6 +1413,7 @@ class DelayedUpload115(_PluginBase):
                     "stable_seconds": self._stable_seconds,
                     "scan_interval_minutes": self._scan_interval_minutes,
                     "rapid_only": self._rapid_only,
+                    "qps_limit": self._qps_limit,
                 },
                 "queue": queue,
                 "failed_files": failed_files,
@@ -1349,6 +1461,7 @@ class DelayedUpload115(_PluginBase):
             ("延迟上传", f"{self._delay_minutes} 分钟"),
             ("稳定等待", f"{self._stable_seconds} 秒"),
             ("扫描间隔", f"{self._scan_interval_minutes} 分钟"),
+            ("接口限速", f"{self._qps_limit} 次/秒"),
             ("保留子目录结构", "是" if self._keep_structure else "否"),
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
@@ -1364,6 +1477,7 @@ class DelayedUpload115(_PluginBase):
         """
         self._enabled = False
         self._upload_generation += 1
+        self._risk_pause_until = 0.0
         self._state = None
         executor = self._upload_executor
         if executor is not None:
@@ -1406,6 +1520,7 @@ class DelayedUpload115(_PluginBase):
                 "delete_after_upload": False,
                 "upload_existing": False,
                 "rapid_only": False,
+                "qps_limit": _DEFAULT_QPS_LIMIT,
                 "notify": False,
                 "rich_notify": True,
                 "onlyonce": False,
@@ -1756,16 +1871,21 @@ class DelayedUpload115(_PluginBase):
 
         # 处理到期的待上传文件（跳过暂时不可访问目录中的条目与已提交上传中的条目）
         inflight = self._inflight if isinstance(self._inflight, dict) else {}
-        due_paths = sorted(
-            (
-                path
-                for path, item in pending.items()
-                if path in files
-                and float(item.get("due_at", 0)) <= now
-                and path not in inflight
-            ),
-            key=lambda path: float(pending[path].get("due_at", 0)),
-        )
+        risk_pause_until = float(self._risk_pause_until or 0.0)
+        if risk_pause_until > now:
+            # 115 风控/限流冷却中：本轮不提交新上传，到期文件保留在队列等待恢复
+            due_paths: List[str] = []
+        else:
+            due_paths = sorted(
+                (
+                    path
+                    for path, item in pending.items()
+                    if path in files
+                    and float(item.get("due_at", 0)) <= now
+                    and path not in inflight
+                ),
+                key=lambda path: float(pending[path].get("due_at", 0)),
+            )
         state["last_scan"] = now
         state["last_error"] = "；".join(errors)
 
@@ -1961,6 +2081,15 @@ class DelayedUpload115(_PluginBase):
         if result.get("missing"):
             state["pending"].pop(path, None)
             return None
+        if result.get("deferred"):
+            # 风控冷却期间被顺延的任务：不消耗重试次数，仅顺延到期时间
+            pause_until = float(result.get("pause_until") or 0.0)
+            pending = state.get("pending") if isinstance(state, dict) else None
+            target = pending.get(path) if isinstance(pending, dict) else None
+            if isinstance(target, dict):
+                if float(target.get("due_at", 0)) < pause_until:
+                    target["due_at"] = pause_until
+            return None
         if result.get("changed"):
             # 上传前发现文件仍有变化，回到延迟计时
             item.update(
@@ -2040,6 +2169,15 @@ class DelayedUpload115(_PluginBase):
             item["last_failed_at"] = now
             event["action"] = "failed"
             event["attempts"] = attempts
+            if _is_risk_limit_message(message):
+                # 115 风控/限流：暂停后续上传，避免整批文件连续失败并耗尽重试次数
+                pause_until = now + _RISK_COOLDOWN_SECONDS
+                if pause_until > float(self._risk_pause_until or 0.0):
+                    self._risk_pause_until = pause_until
+                logger.warning(
+                    f"【115延迟上传】检测到 115 风控/限流，暂停上传 "
+                    f"{int(_RISK_COOLDOWN_SECONDS // 60)} 分钟: {message}"
+                )
             self._record_history(state, entry)
             if attempts > _MAX_RETRIES:
                 state["pending"].pop(path, None)
@@ -2068,6 +2206,47 @@ class DelayedUpload115(_PluginBase):
         self.save_data(_STATE_KEY, state)
         return event
 
+    def _defer_upload_job(
+        self,
+        path: str,
+        item: Dict[str, Any],
+        state: Dict[str, Any],
+        generation: Optional[int],
+        pause_until: float,
+    ) -> None:
+        """
+        风控冷却期间推迟排队中的上传任务：不消耗重试次数，仅顺延到期时间。
+
+        :param path: 本地文件绝对路径
+        :param item: 提交任务时的待上传条目
+        :param state: 提交任务时的插件状态
+        :param generation: 提交任务时的上传运行时代次
+        :param pause_until: 风控冷却截止时间戳（秒）
+        """
+
+        def _defer() -> None:
+            inflight = self._inflight
+            if isinstance(inflight, dict):
+                inflight.pop(path, None)
+            if generation is not None and generation != self._upload_generation:
+                return
+            current_state = self._state if isinstance(self._state, dict) else state
+            if not isinstance(current_state, dict):
+                return
+            pending = current_state.get("pending")
+            target = pending.get(path) if isinstance(pending, dict) else None
+            if isinstance(target, dict):
+                if float(target.get("due_at", 0)) < pause_until:
+                    target["due_at"] = pause_until
+                self.save_data(_STATE_KEY, current_state)
+
+        lock = self._state_lock
+        if lock is None:
+            _defer()
+        else:
+            with lock:
+                _defer()
+
     def _run_upload_job(
         self,
         path: str,
@@ -2088,6 +2267,13 @@ class DelayedUpload115(_PluginBase):
             inflight = self._inflight
             if isinstance(inflight, dict):
                 inflight.pop(path, None)
+            return None
+        pause_until = float(self._risk_pause_until or 0.0)
+        if pause_until > time.time():
+            if self._sync_uploads:
+                # 同步测试模式下扫描线程持有状态锁，直接返回延迟标记由调用方处理
+                return {"path": path, "deferred": True, "pause_until": pause_until}
+            self._defer_upload_job(path, item, state, generation, pause_until)
             return None
         result = self._perform_upload(path, item)
         if self._sync_uploads:
@@ -2167,6 +2353,64 @@ class DelayedUpload115(_PluginBase):
         if events and isinstance(state, dict):
             self._notify_scan_results(events, state, now)
 
+    def _cached_folder(self, folder_str: str) -> Optional[Any]:
+        """
+        读取目标目录解析缓存（未过期才返回）。
+
+        :param folder_str: 115 目标目录 POSIX 路径
+        :return: 缓存的目录项；无缓存或已过期返回 None
+        """
+        cache = self._folder_cache
+        if not isinstance(cache, dict):
+            return None
+        lock = self._upload_lock
+        if lock is None:
+            entry = cache.get(folder_str)
+        else:
+            with lock:
+                entry = cache.get(folder_str)
+        if not entry:
+            return None
+        expires_at, item = entry
+        if expires_at <= time.time():
+            self._drop_cached_folder(folder_str)
+            return None
+        return item
+
+    def _store_cached_folder(self, folder_str: str, item: Any) -> None:
+        """
+        缓存目标目录解析结果，减少重复调用 115 目录查询接口。
+
+        :param folder_str: 115 目标目录 POSIX 路径
+        :param item: 115 目录项
+        """
+        cache = self._folder_cache
+        if not isinstance(cache, dict):
+            return
+        entry = (time.time() + _FOLDER_CACHE_TTL, item)
+        lock = self._upload_lock
+        if lock is None:
+            cache[folder_str] = entry
+        else:
+            with lock:
+                cache[folder_str] = entry
+
+    def _drop_cached_folder(self, folder_str: str) -> None:
+        """
+        清除目标目录缓存。
+
+        :param folder_str: 115 目标目录 POSIX 路径
+        """
+        cache = self._folder_cache
+        if not isinstance(cache, dict):
+            return
+        lock = self._upload_lock
+        if lock is None:
+            cache.pop(folder_str, None)
+        else:
+            with lock:
+                cache.pop(folder_str, None)
+
     def _upload_to_115(
         self, local_path: Path, rel_parent: str, target_folder: Optional[str] = None
     ) -> Tuple[str, str]:
@@ -2193,14 +2437,23 @@ class DelayedUpload115(_PluginBase):
             folder = folder / rel_parent
         folder_str = folder.as_posix()
 
-        try:
-            if folder_str == "/":
-                # 115 根目录使用 cid=0
-                dir_item = FileItem(storage="u115", fileid="0", path="/", name="/", type="dir")
-            else:
+        dir_item = None
+        if folder_str == "/":
+            # 115 根目录使用 cid=0
+            dir_item = FileItem(storage="u115", fileid="0", path="/", name="/", type="dir")
+        else:
+            dir_item = self._cached_folder(folder_str)
+        if dir_item is None:
+            try:
                 dir_item = u115.get_folder(Path(folder_str))
-        except Exception as err:  # pylint: disable=broad-except
-            return "failed", f"获取 115 目标目录失败（{folder_str}）: {err}"
+            except Exception as err:  # pylint: disable=broad-except
+                return "failed", f"获取 115 目标目录失败（{folder_str}）: {err}"
+            if (
+                dir_item
+                and getattr(dir_item, "type", None) == "dir"
+                and getattr(dir_item, "fileid", None)
+            ):
+                self._store_cached_folder(folder_str, dir_item)
         if not dir_item or getattr(dir_item, "type", None) != "dir":
             return "failed", f"115 目标目录不可用: {folder_str}"
         if folder_str != "/" and not getattr(dir_item, "fileid", None):
@@ -2220,10 +2473,13 @@ class DelayedUpload115(_PluginBase):
         try:
             uploaded = u115.upload(dir_item, local_path, local_path.name)
         except StorageOperationUncertainError as err:
+            self._drop_cached_folder(folder_str)
             return "uncertain", f"上传结果不确定（{remote_path.as_posix()}），请人工核对: {err}"
         except Exception as err:  # pylint: disable=broad-except
+            self._drop_cached_folder(folder_str)
             return "failed", f"上传到 115 异常: {err}"
         if not uploaded:
+            self._drop_cached_folder(folder_str)
             return "failed", "115 上传返回空结果"
         return "uploaded", remote_path.as_posix()
 

@@ -535,6 +535,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
         "delay_minutes",
         "stable_seconds",
         "scan_interval_minutes",
+        "qps_limit",
         "keep_structure",
         "delete_after_upload",
         "upload_existing",
@@ -547,6 +548,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["delay_minutes"] == 30
     assert defaults["stable_seconds"] == 30
     assert defaults["scan_interval_minutes"] == 1
+    assert defaults["qps_limit"] == 1
     assert defaults["keep_structure"] is True
     assert defaults["delete_after_upload"] is False
     assert defaults["upload_existing"] is False
@@ -643,6 +645,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
         "stable_seconds": 30,
         "scan_interval_minutes": 1,
         "rapid_only": False,
+        "qps_limit": 1,
     }
 
     # 队列按到期时间排序：重试中的 b.mkv 在前，延迟等待的 a.mkv 随后，观察中的 watch.mkv 最后
@@ -702,8 +705,9 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
-    assert "延迟上传" in labels and len(labels) == 11
+    assert "延迟上传" in labels and len(labels) == 12
     assert "仅秒传模式" in labels
+    assert "接口限速" in labels
 
 
 def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path):
@@ -1748,3 +1752,142 @@ def test_reinit_while_uploading_keeps_two_workers(
         "d.mkv",
     ]
     assert all(item["action"] == "uploaded" for item in state["history"])
+
+
+def test_qps_limiter_spaces_requests(monkeypatch):
+    """QPS 限速器按 1/qps 间隔推进，连续调用会阻塞到下一名额可用。"""
+    clock = {"now": 100.0}
+    sleeps = []
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        clock["now"] += seconds
+
+    monkeypatch.setattr(mod.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(mod.time, "sleep", fake_sleep)
+    limiter = mod._QpsLimiter(2.0)
+    limiter.acquire()
+    limiter.acquire()
+    limiter.acquire()
+    assert sleeps == pytest.approx([0.5, 0.5])
+    limiter.set_qps(4.0)
+    limiter.acquire()  # 已预约的 0.5 秒名额不变
+    limiter.acquire()  # 之后按新的 0.25 秒间隔
+    assert sleeps == pytest.approx([0.5, 0.5, 0.5, 0.25])
+
+
+def test_apply_api_throttle_wraps_request_api_once(monkeypatch):
+    """客户端 `_request_api` 被包装一次，每次调用都会先经过 QPS 限速。"""
+    acquired = []
+
+    class RecordingLimiter:
+        def acquire(self):
+            acquired.append(1)
+
+    class DummyClient:
+        def __init__(self):
+            self.calls = []
+
+        def _request_api(self, method, endpoint, **kwargs):
+            self.calls.append((method, endpoint))
+            return {"state": True}
+
+    monkeypatch.setattr(mod, "_API_QPS_LIMITER", RecordingLimiter())
+    client = DummyClient()
+    assert mod._apply_api_throttle(client) is client
+    mod._apply_api_throttle(client)  # 重复包装不叠加
+    assert client._request_api("GET", "/open/ufile/files") == {"state": True}
+    assert client._request_api("POST", "/open/folder/get_info") == {"state": True}
+    assert client.calls == [
+        ("GET", "/open/ufile/files"),
+        ("POST", "/open/folder/get_info"),
+    ]
+    assert len(acquired) == 2
+    # 没有 _request_api 的客户端原样返回
+    plain = object()
+    assert mod._apply_api_throttle(plain) is plain
+
+
+def test_folder_lookup_cached_across_files(plugin_factory, tmp_path):
+    """同一目标目录的多个文件复用目录解析缓存，只调用一次 get_folder。"""
+    fake = FakeU115()
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        write_file(tmp_path / name, b"x", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert sorted(item["name"] for item in fake.uploaded) == ["a.mkv", "b.mkv", "c.mkv"]
+    assert fake.folders == ["/待整理"]
+    assert store["state"]["pending"] == {}
+
+
+def test_risk_limit_error_pauses_uploads(plugin_factory, tmp_path, monkeypatch):
+    """115 风控报错后进入冷却暂停：状态标记风控冷却，冷却期间不提交、排队任务不耗重试。"""
+    fake = FakeU115()
+    target = tmp_path / "a.mkv"
+    write_file(target, b"x", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+    base = time.time()
+    plugin._scan_once(base)
+    plugin._scan_once(base + 10)  # 进入待上传，延迟 1 分钟
+    item = plugin._state["pending"][str(target)]
+
+    plugin._apply_upload_result(
+        str(target),
+        item,
+        plugin._state,
+        {
+            "path": str(target),
+            "status": "failed",
+            "message": "获取 115 目标目录失败（/待整理）: 【115】/待整理 检索出错！",
+            "size": 1,
+            "mtime": 1000,
+            "root": str(tmp_path),
+            "rel_parent": "",
+        },
+        base + 70,
+    )
+    pause_until = plugin._risk_pause_until
+    assert pause_until == base + 70 + mod._RISK_COOLDOWN_SECONDS
+
+    # 冷却期间状态标记为风控冷却，队列不提交上传
+    data = plugin.api_state()["data"]
+    assert data["status"] == "cooldown"
+    assert data["status_label"] == "风控冷却"
+    assert data["status_tone"] == "warning"
+    assert "风控冷却" in data["metrics"]["pending_note"]
+    plugin._state["pending"][str(target)]["due_at"] = base + 71
+    plugin._scan_once(base + 71)
+    assert fake.uploaded == []
+    assert plugin._state["pending"][str(target)]["attempts"] == 1  # 仅首次失败计次数
+
+    # 冷却期间已提交的排队任务会被顺延，不消耗重试次数（异步执行器路径）
+    plugin._inflight[str(target)] = plugin._state["pending"][str(target)]
+    plugin._sync_uploads = False
+    try:
+        plugin._run_upload_job(
+            str(target),
+            plugin._state["pending"][str(target)],
+            plugin._state,
+            plugin._upload_generation,
+        )
+    finally:
+        plugin._sync_uploads = True
+    assert fake.uploaded == []
+    assert plugin._state["pending"][str(target)]["attempts"] == 1
+    assert plugin._state["pending"][str(target)]["due_at"] >= pause_until
+    assert str(target) not in plugin._inflight
+
+    # 冷却结束后恢复上传（模拟冷却时间已过）
+    now_real = time.time()
+    plugin._risk_pause_until = now_real - 1
+    plugin._state["pending"][str(target)]["due_at"] = now_real - 1
+    plugin._scan_once(now_real + 1)
+    assert len(fake.uploaded) == 1

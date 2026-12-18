@@ -23,6 +23,7 @@ const LIMITS = {
   delay_minutes: [1, 10080, '分钟', '文件稳定后等待多久再上传'],
   stable_seconds: [0, 3600, '秒', '期间无大小或修改时间变化才算稳定'],
   scan_interval_minutes: [1, 60, '分钟', '后台定时扫描的间隔'],
+  qps_limit: [1, 10, '次/秒', '限制插件调用 115 接口的频率'],
 }
 
 const DEFAULTS = {
@@ -31,6 +32,7 @@ const DEFAULTS = {
   delay_minutes: 30,
   stable_seconds: 30,
   scan_interval_minutes: 1,
+  qps_limit: 1,
   keep_structure: true,
   delete_after_upload: false,
   upload_existing: false,
@@ -50,6 +52,7 @@ function hydrate(config) {
   draft.delay_minutes = merged.delay_minutes ?? DEFAULTS.delay_minutes
   draft.stable_seconds = merged.stable_seconds ?? DEFAULTS.stable_seconds
   draft.scan_interval_minutes = merged.scan_interval_minutes ?? DEFAULTS.scan_interval_minutes
+  draft.qps_limit = merged.qps_limit ?? DEFAULTS.qps_limit
   draft.keep_structure = Boolean(merged.keep_structure)
   draft.delete_after_upload = Boolean(merged.delete_after_upload)
   draft.upload_existing = Boolean(merged.upload_existing)
@@ -118,6 +121,7 @@ function handleSave() {
     delay_minutes: clamp('delay_minutes'),
     stable_seconds: clamp('stable_seconds'),
     scan_interval_minutes: clamp('scan_interval_minutes'),
+    qps_limit: clamp('qps_limit'),
     keep_structure: Boolean(draft.keep_structure),
     delete_after_upload: Boolean(draft.delete_after_upload),
     upload_existing: Boolean(draft.upload_existing),
@@ -226,6 +230,26 @@ onMounted(() => {
             />
             <div class="du-field-hint">
               范围 {{ LIMITS.stable_seconds[0] }}~{{ LIMITS.stable_seconds[1] }} 秒，期间无变化才算稳定
+            </div>
+          </div>
+          <div class="du-field">
+            <label class="du-field-label" for="du-qps-limit">接口限速</label>
+            <VTextField
+              id="du-qps-limit"
+              v-model="draft.qps_limit"
+              type="number"
+              :min="LIMITS.qps_limit[0]"
+              :max="LIMITS.qps_limit[1]"
+              step="1"
+              suffix="次/秒"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+              :color="ACCENT"
+              :error-messages="fieldErrors('qps_limit')"
+            />
+            <div class="du-field-hint">
+              限制插件调用 115 接口的频率（范围 {{ LIMITS.qps_limit[0] }}~{{ LIMITS.qps_limit[1] }} QPS），降低触发风控概率
             </div>
           </div>
         </div>
@@ -345,6 +369,7 @@ onMounted(() => {
         目标文件夹（保留子目录结构时拼接相对子目录，同名跳过）。依赖系统设置中已登录的 115 存储；失败自动重试
         3 次（分别等待 30 分钟、1.5 小时、3 小时），超过上限的文件会在详情页列出，替换文件后可重新触发。
         开启「仅秒传」后只尝试 115 秒传、不实际传输文件内容，云端无相同文件时按失败处理并重试。
+        插件调用 115 接口受「接口限速」QPS 限制；若仍触发 115 风控（访问上限 / 检索出错），会自动暂停上传 10 分钟后再继续。
       </div>
     </div>
 
