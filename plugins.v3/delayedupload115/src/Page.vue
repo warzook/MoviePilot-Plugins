@@ -511,8 +511,7 @@ onBeforeUnmount(() => {
       <section v-else-if="activeTab === 'history'" class="du-tab-panel" role="tabpanel">
         <template v-if="state.history?.length">
           <div class="du-panel-meta">
-            显示最近 {{ state.history.length }} 条 · 共 {{ state.history_total }} 条 · 最多保留
-            {{ state.history_limit }} 条
+            共 {{ state.history_total }} 条 · 最多保留 {{ state.history_limit }} 条
           </div>
           <div class="du-card du-card-list">
             <div v-for="entry in state.history" :key="entry.key" class="du-item">

@@ -362,8 +362,11 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     assert mod._RETRY_DELAYS_SECONDS == (1800, 5400, 10800)
     assert mod._format_wait(600) == "10 分钟"
     assert mod._format_wait(1800) == "30 分钟"
-    assert mod._format_wait(5400) == "1.5 小时"
+    assert mod._format_wait(5400) == "1 小时 30 分钟"
     assert mod._format_wait(10800) == "3 小时"
+    assert mod._format_wait(297 * 60) == "4 小时 57 分钟"
+    assert mod._format_wait(4 * 3600) == "4 小时"
+    assert mod._format_wait(120) == "2 分钟"
 
 
 def test_file_change_during_delay_resets_timer(plugin_factory, tmp_path):
@@ -522,6 +525,12 @@ def test_history_trimmed(plugin_factory, tmp_path):
         )
     assert len(state["history"]) == mod._HISTORY_LIMIT
     assert state["history"][0]["time"] == 10
+    plugin.save_data("state", state)
+    data = plugin.api_state()["data"]
+    assert len(data["history"]) == mod._HISTORY_LIMIT
+    assert data["history_total"] == mod._HISTORY_LIMIT
+    assert data["history"][0]["key"] == "history:109:/x"
+    assert data["history"][-1]["key"] == "history:10:/x"
 
 
 def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
@@ -1137,7 +1146,7 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
     plugin._scan_once(9360)  # 第 3 次失败，3 小时后重试
     plugin._scan_once(20160)  # 第 4 次失败，达到上限
     assert len(sent) == 4
-    assert "1.5 小时后重试" in sent[1]["text"]
+    assert "1 小时 30 分钟后重试" in sent[1]["text"]
     assert "3 小时后重试" in sent[2]["text"]
     assert "已达重试上限（共尝试 4 次）" in sent[3]["text"]
     assert str(target) in store["state"]["failed"]

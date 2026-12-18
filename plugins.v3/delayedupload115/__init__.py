@@ -452,7 +452,7 @@ def _format_wait(seconds: Any) -> str:
     将等待秒数格式化为易读的间隔文本。
 
     :param seconds: 秒数
-    :return: 形如 30 分钟 / 1.5 小时 / 3 小时 的文本
+    :return: 形如 30 分钟 / 1 小时 30 分钟 / 3 小时 的文本
     """
     try:
         total = max(0, int(float(seconds)))
@@ -460,12 +460,13 @@ def _format_wait(seconds: Any) -> str:
         return "-"
     if total < 60:
         return f"{total} 秒"
-    if total < 3600:
-        return f"{max(1, (total + 59) // 60)} 分钟"
-    hours = total / 3600
-    if hours.is_integer():
-        return f"{int(hours)} 小时"
-    return f"{hours:.1f}".rstrip("0").rstrip(".") + " 小时"
+    minutes = max(1, (total + 59) // 60)
+    hours, rest = divmod(minutes, 60)
+    if hours and rest:
+        return f"{hours} 小时 {rest} 分钟"
+    if hours:
+        return f"{hours} 小时"
+    return f"{rest} 分钟"
 
 
 def _same_local_day(timestamp: Any, now: float) -> bool:
@@ -500,7 +501,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.21"
+    plugin_version = "0.5.23"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1257,8 +1258,7 @@ class DelayedUpload115(_PluginBase):
                 if error_text:
                     note = f"上次失败：{error_text}"
             elif remaining > 0:
-                minutes = max(1, int((remaining + 59) // 60))
-                due_text = f"约 {minutes} 分钟后上传"
+                due_text = f"约 {_format_wait(remaining)}后上传"
                 item_status_label, item_status_tone = "延迟等待", "info"
             else:
                 due_text = "等待下一轮扫描"
@@ -1355,7 +1355,7 @@ class DelayedUpload115(_PluginBase):
             )
 
         recent: List[Dict[str, Any]] = []
-        for entry in list(reversed(history))[:20]:
+        for entry in list(reversed(history))[: _HISTORY_LIMIT]:
             if not isinstance(entry, dict):
                 continue
             action = str(entry.get("action") or "")
