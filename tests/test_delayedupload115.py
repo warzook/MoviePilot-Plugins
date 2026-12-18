@@ -638,20 +638,16 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
     plugin.save_data("state", state)
     page = plugin.get_page()
 
-    # 概览统计卡片：待上传 / 观察中 / 失败 / 今日成功（复用宿主卡片壳与语义强调色）
+    # 概览统计卡片：VCard tonal 语义色，App 原生渲染为独立面板
     metrics = {}
     accents = {}
     for node in _walk_nodes(page):
-        props = node.get("props") or {}
-        style = props.get("style") or ""
-        if (
-            node.get("component") == "div"
-            and "app-card-shell app-card-colorful" in (props.get("class") or "")
-            and "--app-card-accent-rgb:" in style
-        ):
-            texts = [text for text in _texts(node) if not text.startswith("mdi-")]
-            metrics[texts[0]] = texts[1]
-            accents[texts[0]] = style.split("--app-card-accent-rgb: var(--v-theme-")[1].split(")")[0]
+        if node.get("component") == "VCard":
+            props = node.get("props") or {}
+            if "mp-metric-card" in (props.get("class") or ""):
+                texts = [text for text in _texts(node) if not text.startswith("mdi-")]
+                metrics[texts[0]] = texts[1]
+                accents[texts[0]] = props.get("color")
     assert metrics == {"今日成功": "1", "待上传": "2", "观察中": "1", "失败": "1"}
     # 概览卡片顺序：今日成功固定在最左侧
     assert list(metrics) == ["今日成功", "待上传", "观察中", "失败"]
@@ -661,25 +657,29 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
         "观察中": "warning",
         "失败": "error",
     }
-    # 辅助函数在未传 tone 时使用中性灰兜底
+    # 辅助函数在未传 tone 时使用中性灰
     neutral = mod.DelayedUpload115._metric_cell(
         "失败", 0, "处理后自动重新排队", None, "mdi-alert-circle-outline"
     )
-    assert neutral["props"]["style"].startswith("--app-card-accent-rgb: var(--v-theme-on-surface)")
+    assert neutral["props"]["color"] == "grey"
 
-    # 状态胶囊：单层标签文本，颜色使用宿主语义变量
-    pill_styles = {}
+    # 状态胶囊：VChip 语义色，App 原生可直接渲染
+    chip_colors = {}
     for node in _walk_nodes(page):
-        style = (node.get("props") or {}).get("style") or ""
-        if node.get("component") == "span" and "border-radius:999px" in style:
+        if node.get("component") == "VChip":
+            props = node.get("props") or {}
             texts = list(_texts(node))
             if texts:
-                pill_styles[texts[0]] = style
-    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败", "监控中"} <= set(pill_styles)
-    assert "--v-theme-info" in pill_styles["延迟等待"]
-    assert "--v-theme-warning" in pill_styles["重试中"]
-    assert "--v-theme-success" in pill_styles["上传成功"]
-    assert "--v-theme-error" in pill_styles["失败"]
+                chip_colors[texts[0]] = props.get("color")
+    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败", "监控中", "上传失败"} <= set(
+        chip_colors
+    )
+    assert chip_colors["延迟等待"] == "info"
+    assert chip_colors["重试中"] == "warning"
+    assert chip_colors["上传成功"] == "success"
+    assert chip_colors["失败"] == "error"
+    assert chip_colors["上传失败"] == "error"
+    assert chip_colors["等待稳定"] == "grey"
 
     # 队列表头缩为 5 列
     headers = [
@@ -696,12 +696,16 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
     # 历史记录标题注明条数与保留上限
     assert "共 2 条" in serialized and f"最多保留 {mod._HISTORY_LIMIT} 条" in serialized
 
-    # 单面板布局：唯一外层卡片、无 VAlert 与卡片嵌套，配置摘要折叠在页脚
+    # App 原生兼容：外层卡片 + 指标卡，表格/列表/提示使用语义组件，不使用原始表格与自定义 CSS
     assert len(page) == 1 and page[0]["component"] == "VCard"
     assert page[0]["props"]["variant"] == "outlined"
-    assert not any(node.get("component") == "VAlert" for node in _walk_nodes(page))
-    assert sum(1 for node in _walk_nodes(page) if node.get("component") == "VCard") == 1
-    assert any(node.get("component") == "VExpansionPanels" for node in _walk_nodes(page))
+    components = [node.get("component") for node in _walk_nodes(page)]
+    assert "VTable" in components and "VList" in components and "VAlert" in components
+    assert "table" not in components and "colgroup" not in components
+    assert sum(1 for name in components if name == "VCard") == 5
+    assert any(name == "VExpansionPanels" for name in components)
+    assert "--app-card-accent-rgb" not in serialized
+    assert "border-radius:999px" not in serialized
 
 
 def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
@@ -726,15 +730,11 @@ def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
     page = plugin.get_page()
     accents = {}
     for node in _walk_nodes(page):
-        props = node.get("props") or {}
-        style = props.get("style") or ""
-        if (
-            node.get("component") == "div"
-            and "app-card-shell app-card-colorful" in (props.get("class") or "")
-            and "--app-card-accent-rgb:" in style
-        ):
-            texts = [text for text in _texts(node) if not text.startswith("mdi-")]
-            accents[texts[0]] = style.split("--app-card-accent-rgb: var(--v-theme-")[1].split(")")[0]
+        if node.get("component") == "VCard":
+            props = node.get("props") or {}
+            if "mp-metric-card" in (props.get("class") or ""):
+                texts = [text for text in _texts(node) if not text.startswith("mdi-")]
+                accents[texts[0]] = props.get("color")
     assert accents == {
         "今日成功": "success",
         "待上传": "info",

@@ -380,7 +380,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.3.0"
+    plugin_version = "0.4.0"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1024,8 +1024,9 @@ class DelayedUpload115(_PluginBase):
 
     def get_page(self) -> Optional[List[dict]]:
         """
-        返回插件详情页（轻量单面板布局）：状态条、概览指标带、正在上传、
-        待上传队列、失败文件、最近记录与页脚折叠配置摘要。
+        返回插件详情页：使用 Web 与 App 原生渲染器都能识别的语义组件
+        （VChip / VAlert / VTable / VList / VCard / VExpansionPanels），
+        不再依赖自定义 CSS、CSS 变量与原始 HTML 表格。
 
         :return: Vuetify 页面结构
         """
@@ -1062,13 +1063,17 @@ class DelayedUpload115(_PluginBase):
         content.append(
             {
                 "component": "div",
-                "props": {"style": "display:flex;align-items:center;gap:10px;"},
+                "props": {
+                    "class": "mp-page-header",
+                    "style": "display:flex;align-items:center;gap:8px;",
+                },
                 "content": [
                     {
-                        "component": "div",
-                        "props": {"style": "flex:1;min-width:0;font-size:15px;font-weight:500;"},
+                        "component": "span",
+                        "props": {"style": "font-size:15px;font-weight:500;"},
                         "text": self.plugin_name,
                     },
+                    {"component": "VSpacer"},
                     status_pill,
                 ],
             }
@@ -1081,22 +1086,9 @@ class DelayedUpload115(_PluginBase):
 
         # 运行概览标题与最后扫描时间
         content.append(
-            {
-                "component": "div",
-                "props": {"style": "display:flex;align-items:baseline;gap:10px;margin-top:18px;"},
-                "content": [
-                    {
-                        "component": "div",
-                        "props": {"style": "font-size:13px;font-weight:500;"},
-                        "text": "运行概览",
-                    },
-                    {
-                        "component": "div",
-                        "props": {"style": f"margin-left:auto;font-size:11px;color:{_MUTED_TEXT};"},
-                        "text": f"最后扫描 {_format_time(state.get('last_scan'))}",
-                    },
-                ],
-            }
+            self._section_header(
+                "运行概览", right=f"最后扫描 {_format_time(state.get('last_scan'))}"
+            )
         )
 
         pending_note = "暂无等待任务"
@@ -1146,7 +1138,7 @@ class DelayedUpload115(_PluginBase):
             )
         )
 
-        # 正在上传提示条
+        # 正在上传提示
         if isinstance(current, dict) and current.get("path"):
             started = float(current.get("started") or now)
             current_path = Path(str(current.get("path")))
@@ -1166,98 +1158,34 @@ class DelayedUpload115(_PluginBase):
             dest_path = (dest_folder / current_path.name).as_posix()
             content.append(
                 {
-                    "component": "div",
+                    "component": "VAlert",
                     "props": {
-                        "style": (
-                            f"margin-top:14px;border:0.5px solid {_HAIRLINE};"
-                            "border-radius:12px;padding:12px 14px;"
-                            "display:flex;gap:12px;align-items:stretch;"
-                        )
+                        "type": "info",
+                        "variant": "tonal",
+                        "title": "正在上传",
+                        "class": "mt-2",
                     },
                     "content": [
                         {
                             "component": "div",
-                            "props": {
-                                "style": (
-                                    "width:3px;flex:none;border-radius:2px;"
-                                    "background:rgb(var(--v-theme-info));"
-                                )
-                            },
+                            "props": {"style": "font-size:13px;font-weight:500;"},
+                            "text": current_path.name,
                         },
                         {
                             "component": "div",
-                            "props": {"style": "flex:1;min-width:0;"},
-                            "content": [
-                                {
-                                    "component": "div",
-                                    "props": {
-                                        "style": "display:flex;align-items:center;gap:10px;"
-                                    },
-                                    "content": [
-                                        {
-                                            "component": "VIcon",
-                                            "props": {
-                                                "size": 18,
-                                                "color": "info",
-                                                "style": "flex:none;",
-                                            },
-                                            "text": "mdi-cloud-upload-outline",
-                                        },
-                                        {
-                                            "component": "div",
-                                            "props": {"style": "flex:1;min-width:0;"},
-                                            "content": [
-                                                {
-                                                    "component": "div",
-                                                    "props": {
-                                                        "title": current_path.name,
-                                                        "style": (
-                                                            "font-size:13px;font-weight:500;"
-                                                            "line-height:1.4;overflow:hidden;"
-                                                            "text-overflow:ellipsis;"
-                                                            "white-space:nowrap;"
-                                                        ),
-                                                    },
-                                                    "text": current_path.name,
-                                                },
-                                                {
-                                                    "component": "div",
-                                                    "props": {
-                                                        "title": dest_path,
-                                                        "style": (
-                                                            f"font-size:11px;line-height:1.4;"
-                                                            f"margin-top:2px;color:{_MUTED_TEXT};"
-                                                            "overflow:hidden;text-overflow:ellipsis;"
-                                                            "white-space:nowrap;"
-                                                        ),
-                                                    },
-                                                    "text": f"正在上传至 {dest_path}",
-                                                },
-                                            ],
-                                        },
-                                        {
-                                            "component": "div",
-                                            "props": {
-                                                "style": (
-                                                    f"flex:none;font-size:11px;white-space:nowrap;"
-                                                    f"color:{_MUTED_TEXT};"
-                                                )
-                                            },
-                                            "text": f"已用时 {_format_duration(now - started)}",
-                                        },
-                                    ],
-                                },
-                                {
-                                    "component": "VProgressLinear",
-                                    "props": {
-                                        "indeterminate": True,
-                                        "color": "info",
-                                        "height": 4,
-                                        "rounded": True,
-                                        "style": "margin-top:10px;",
-                                    },
-                                },
-                            ],
+                            "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
+                            "text": (
+                                f"正在上传至 {dest_path} · 已用时 {_format_duration(now - started)}"
+                            ),
+                        },
+                        {
+                            "component": "VProgressLinear",
+                            "props": {
+                                "indeterminate": True,
+                                "color": "info",
+                                "height": 4,
+                                "rounded": True,
+                            },
                         },
                     ],
                 }
@@ -1318,7 +1246,7 @@ class DelayedUpload115(_PluginBase):
                     {
                         "component": "td",
                         "props": {"style": _TD_STYLE + "white-space:nowrap;"},
-                        "content": [self._pill("等待稳定", None)],
+                        "content": [self._pill("等待稳定")],
                     },
                     self._file_cell(
                         Path(path).name, self._display_parent(Path(path), watch.get("root"))
@@ -1365,101 +1293,80 @@ class DelayedUpload115(_PluginBase):
             failed_items = sorted(
                 failed.items(), key=lambda pair: float(pair[1].get("time", 0)), reverse=True
             )
+            failed_nodes: List[dict] = []
             for path, item in failed_items:
                 name = Path(path).name
                 parent = self._display_parent(Path(path), item.get("root"))
-                left_content: List[dict] = [
+                item_children: List[dict] = [
                     {
                         "component": "div",
                         "props": {
-                            "title": name,
+                            "style": "display:flex;align-items:center;gap:8px;"
+                        },
+                        "content": [
+                            self._pill("上传失败", "error"),
+                            {"component": "VSpacer"},
+                            {
+                                "component": "span",
+                                "props": {
+                                    "style": f"font-size:11px;color:{_MUTED_TEXT};"
+                                },
+                                "text": _format_time(item.get("time")),
+                            },
+                        ],
+                    },
+                    {
+                        "component": "div",
+                        "props": {
                             "style": (
                                 "font-size:13px;font-weight:500;line-height:1.4;"
-                                "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                            ),
+                                "word-break:break-all;"
+                            )
                         },
                         "text": name,
-                    }
+                    },
                 ]
                 if parent:
-                    left_content.append(
+                    item_children.append(
                         {
                             "component": "div",
-                            "props": {
-                                "title": parent,
-                                "style": (
-                                    f"font-size:11px;line-height:1.4;margin-top:2px;"
-                                    f"color:{_MUTED_TEXT};overflow:hidden;"
-                                    "text-overflow:ellipsis;white-space:nowrap;"
-                                ),
-                            },
+                            "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
                             "text": parent,
                         }
                     )
-                left_content.append(
+                item_children.append(
                     {
                         "component": "div",
                         "props": {
                             "style": (
-                                "font-size:11px;line-height:1.5;margin-top:3px;"
+                                "font-size:11px;line-height:1.5;"
                                 "color:rgb(var(--v-theme-error));word-break:break-word;"
                             )
                         },
                         "text": str(item.get("message") or ""),
                     }
                 )
-                content.append(
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": (
-                                f"display:flex;gap:12px;align-items:flex-start;"
-                                f"padding:10px 0;border-bottom:0.5px solid {_HAIRLINE};"
-                            )
-                        },
-                        "content": [
-                            {
-                                "component": "div",
-                                "props": {"style": "flex:1;min-width:0;"},
-                                "content": left_content,
-                            },
-                            {
-                                "component": "div",
-                                "props": {
-                                    "style": (
-                                        f"flex:none;font-size:11px;line-height:1.5;"
-                                        f"white-space:nowrap;color:{_MUTED_TEXT};"
-                                    )
-                                },
-                                "text": _format_time(item.get("time")),
-                            },
-                        ],
-                    }
-                )
+                failed_nodes.append({"component": "VListItem", "content": item_children})
             content.append(
                 {
-                    "component": "div",
+                    "component": "VList",
+                    "props": {"density": "compact"},
+                    "content": failed_nodes,
+                }
+            )
+            content.append(
+                {
+                    "component": "VAlert",
                     "props": {
-                        "style": (
-                            f"margin-top:10px;background:{_MUTED_BG};border-radius:8px;"
-                            "padding:9px 12px;font-size:11px;line-height:1.6;"
-                        )
+                        "type": "info",
+                        "variant": "tonal",
+                        "title": "处理建议",
+                        "text": (
+                            "先确认 115 登录、网络与存储空间正常；结果不确定的文件"
+                            "请先到 115 核对是否已存在，再替换或删除本地文件重新排队。"
+                        ),
+                        "class": "mt-2",
                     },
-                    "content": [
-                        {
-                            "component": "span",
-                            "props": {"style": "font-weight:500;"},
-                            "text": "处理建议",
-                        },
-                        {
-                            "component": "span",
-                            "props": {"class": "text-medium-emphasis"},
-                            "text": (
-                                "　先确认 115 登录、网络与存储空间正常；结果不确定的文件"
-                                "请先到 115 核对是否已存在，再替换或删除本地文件重新排队。"
-                            ),
-                        },
-                    ],
                 }
             )
 
@@ -1476,11 +1383,15 @@ class DelayedUpload115(_PluginBase):
             content.append(
                 {
                     "component": "div",
-                    "props": {"class": "text-caption text-medium-emphasis", "style": "padding:10px 0;"},
+                    "props": {
+                        "class": "text-caption text-medium-emphasis",
+                        "style": "padding:10px 0;",
+                    },
                     "text": "暂无上传记录。",
                 }
             )
         else:
+            history_nodes: List[dict] = []
             for entry in recent:
                 action = str(entry.get("action") or "")
                 action_label, action_tone = {
@@ -1490,67 +1401,53 @@ class DelayedUpload115(_PluginBase):
                 }.get(action, (action or "-", None))
                 detail_name = Path(str(entry.get("path") or "")).name
                 message = str(entry.get("message") or "")
-                detail_content: List[dict] = [
+                entry_children: List[dict] = [
                     {
                         "component": "div",
                         "props": {
-                            "title": detail_name,
-                            "style": (
-                                "font-size:12px;line-height:1.4;overflow:hidden;"
-                                "text-overflow:ellipsis;white-space:nowrap;"
-                            ),
+                            "style": "display:flex;align-items:center;gap:8px;"
+                        },
+                        "content": [
+                            self._pill(action_label, action_tone),
+                            {"component": "VSpacer"},
+                            {
+                                "component": "span",
+                                "props": {
+                                    "style": f"font-size:11px;color:{_MUTED_TEXT};"
+                                },
+                                "text": _format_short_time(entry.get("time")),
+                            },
+                        ],
+                    },
+                    {
+                        "component": "div",
+                        "props": {
+                            "style": "font-size:12px;line-height:1.4;word-break:break-all;"
                         },
                         "text": detail_name,
-                    }
+                    },
                 ]
                 if message:
-                    detail_content.append(
+                    entry_children.append(
                         {
                             "component": "div",
                             "props": {
-                                "title": message,
                                 "style": (
-                                    f"font-size:11px;line-height:1.4;margin-top:2px;"
-                                    f"color:{_MUTED_TEXT};overflow:hidden;"
-                                    "text-overflow:ellipsis;white-space:nowrap;"
-                                ),
+                                    f"font-size:11px;line-height:1.4;color:{_MUTED_TEXT};"
+                                    "word-break:break-all;"
+                                )
                             },
                             "text": message,
                         }
                     )
-                content.append(
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": (
-                                f"display:flex;gap:10px;align-items:flex-start;"
-                                f"padding:8px 0;border-bottom:0.5px solid {_HAIRLINE};"
-                            )
-                        },
-                        "content": [
-                            {
-                                "component": "div",
-                                "props": {
-                                    "style": (
-                                        f"flex:none;width:86px;font-size:11px;"
-                                        f"line-height:1.5;white-space:nowrap;color:{_MUTED_TEXT};"
-                                    )
-                                },
-                                "text": _format_short_time(entry.get("time")),
-                            },
-                            {
-                                "component": "div",
-                                "props": {"style": "flex:none;width:82px;"},
-                                "content": [self._pill(action_label, action_tone, dot=False)],
-                            },
-                            {
-                                "component": "div",
-                                "props": {"style": "flex:1;min-width:0;"},
-                                "content": detail_content,
-                            },
-                        ],
-                    }
-                )
+                history_nodes.append({"component": "VListItem", "content": entry_children})
+            content.append(
+                {
+                    "component": "VList",
+                    "props": {"density": "compact"},
+                    "content": history_nodes,
+                }
+            )
 
         # 页脚：折叠的当前配置
         if len(self._mappings) == 1:
@@ -1573,43 +1470,30 @@ class DelayedUpload115(_PluginBase):
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
         ]
-        config_table_rows = []
+        config_cells: List[List[dict]] = []
         for label, value in config_rows:
-            config_table_rows.append(
-                {
-                    "component": "tr",
-                    "content": [
-                        {
-                            "component": "th",
-                            "props": {
-                                "scope": "row",
-                                "style": (
-                                    f"text-align:left;font-weight:400;white-space:nowrap;"
-                                    f"vertical-align:top;padding:4px 12px 4px 0;color:{_MUTED_TEXT};"
-                                ),
-                            },
-                            "text": label,
+            config_cells.append(
+                [
+                    {
+                        "component": "td",
+                        "props": {
+                            "style": (
+                                _TD_STYLE + f"color:{_MUTED_TEXT};white-space:nowrap;"
+                            )
                         },
-                        {
-                            "component": "td",
-                            "props": {
-                                "style": "padding:4px 0;vertical-align:top;word-break:break-all;"
-                            },
-                            "text": str(value),
-                        },
-                    ],
-                }
+                        "text": label,
+                    },
+                    {
+                        "component": "td",
+                        "props": {"style": _TD_STYLE + "word-break:break-all;"},
+                        "text": str(value),
+                    },
+                ]
             )
         content.append(
             {
                 "component": "VExpansionPanels",
-                "props": {
-                    "variant": "accordion",
-                    "flat": True,
-                    "style": (
-                        f"margin-top:16px;border-top:0.5px solid {_HAIRLINE};"
-                    ),
-                },
+                "props": {"variant": "accordion", "flat": True, "class": "mt-4"},
                 "content": [
                     {
                         "component": "VExpansionPanel",
@@ -1621,21 +1505,9 @@ class DelayedUpload115(_PluginBase):
                             {
                                 "component": "VExpansionPanelText",
                                 "content": [
-                                    {
-                                        "component": "table",
-                                        "props": {
-                                            "style": (
-                                                "width:100%;border-collapse:collapse;"
-                                                "font-size:12px;line-height:1.5;"
-                                            )
-                                        },
-                                        "content": [
-                                            {
-                                                "component": "tbody",
-                                                "content": config_table_rows,
-                                            }
-                                        ],
-                                    }
+                                    self._grid_table(
+                                        ["配置项", "值"], ["36%", ""], config_cells
+                                    )
                                 ],
                             },
                         ],
@@ -1688,38 +1560,23 @@ class DelayedUpload115(_PluginBase):
         return {"component": "VAlert", "props": props}
 
     @staticmethod
-    def _pill(label: str, tone: Optional[str] = None, dot: bool = True) -> dict:
+    def _pill(label: str, tone: Optional[str] = None) -> dict:
         """
-        构造轻量胶囊标签，可选带状态圆点；颜色仅使用宿主语义色。
+        构造语义胶囊标签，使用 VChip 以便 Web 与 App 原生渲染器一致呈现。
 
         :param label: 标签文本
         :param tone: 语义色（primary/info/success/warning/error），None 为中性灰
-        :param dot: 是否显示前置圆点
-        :return: span 组件字典
+        :return: VChip 组件字典
         """
-        if tone:
-            background = f"rgba(var(--v-theme-{tone}), 0.10)"
-            color = f"rgb(var(--v-theme-{tone}))"
-        else:
-            background = "rgba(var(--v-theme-on-surface), 0.06)"
-            color = _MUTED_TEXT
-        style = (
-            "display:inline-flex;align-items:center;gap:5px;font-size:11px;"
-            "line-height:1.4;padding:2px 8px;border-radius:999px;white-space:nowrap;"
-            f"vertical-align:middle;background:{background};color:{color};"
-        )
-        children: List[dict] = []
-        if dot:
-            children.append(
-                {
-                    "component": "span",
-                    "props": {
-                        "style": f"width:5px;height:5px;border-radius:50%;background:{color};flex:none;"
-                    },
-                }
-            )
-        children.append({"component": "span", "text": label})
-        return {"component": "span", "props": {"style": style}, "content": children}
+        return {
+            "component": "VChip",
+            "props": {
+                "size": "small",
+                "variant": "tonal",
+                "color": tone or "grey",
+            },
+            "text": str(label),
+        }
 
     def _section_header(
         self,
@@ -1730,6 +1587,7 @@ class DelayedUpload115(_PluginBase):
     ) -> dict:
         """
         构造区块标题行：标题、数量徽标与可选的右侧说明。
+        末尾放置 VSpacer，App 原生渲染器会因此按横排展示。
 
         :param title: 区块标题
         :param badge: 可选徽标文本
@@ -1745,36 +1603,22 @@ class DelayedUpload115(_PluginBase):
             }
         ]
         if badge:
-            if badge_tone:
-                badge_bg = f"rgba(var(--v-theme-{badge_tone}), 0.10)"
-                badge_color = f"rgb(var(--v-theme-{badge_tone}))"
-            else:
-                badge_bg = "rgba(var(--v-theme-on-surface), 0.06)"
-                badge_color = _MUTED_TEXT
-            children.append(
-                {
-                    "component": "span",
-                    "props": {
-                        "style": (
-                            "font-size:11px;line-height:1.4;padding:1px 7px;"
-                            f"border-radius:999px;white-space:nowrap;background:{badge_bg};"
-                            f"color:{badge_color};"
-                        )
-                    },
-                    "text": badge,
-                }
-            )
+            children.append(self._pill(badge, badge_tone))
+        children.append({"component": "VSpacer"})
         if right:
             children.append(
                 {
                     "component": "span",
-                    "props": {"style": f"margin-left:auto;font-size:11px;white-space:nowrap;color:{_MUTED_TEXT};"},
+                    "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
                     "text": right,
                 }
             )
         return {
             "component": "div",
-            "props": {"style": "display:flex;align-items:center;gap:8px;margin-top:20px;margin-bottom:8px;"},
+            "props": {
+                "class": "mp-section-header",
+                "style": "display:flex;align-items:center;gap:8px;margin-top:20px;margin-bottom:8px;",
+            },
             "content": children,
         }
 
@@ -1787,16 +1631,16 @@ class DelayedUpload115(_PluginBase):
         icon: str = "",
     ) -> dict:
         """
-        构造概览统计卡片（沿用宿主 app-card-colorful 卡片壳与语义强调色）。
+        构造概览统计卡片：使用 VCard tonal 语义色，App 原生渲染为独立面板。
 
         :param label: 指标名称
         :param value: 指标数值
         :param note: 数值下方的简短说明
-        :param tone: 语义色（primary/info/success/warning/error），None 时使用中性灰强调色
+        :param tone: 语义色（primary/info/success/warning/error），None 时为中性灰
         :param icon: 标题左侧的 Material Design 图标名
-        :return: div 组件字典
+        :return: VCard 组件字典
         """
-        accent = tone or "on-surface"
+        accent = tone or "grey"
         head_children: List[dict] = []
         if icon:
             icon_props: Dict[str, Any] = {"size": "x-small"}
@@ -1809,26 +1653,32 @@ class DelayedUpload115(_PluginBase):
                     "text": icon,
                 }
             )
-        head_children.append({"component": "span", "text": label})
-        value_style = "margin-top:8px;font-size:1.25rem;font-weight:700;line-height:1;letter-spacing:0;"
+        head_children.append(
+            {
+                "component": "span",
+                "props": {"style": "font-size:.75rem;font-weight:600;"},
+                "text": label,
+            }
+        )
+        head_children.append({"component": "VSpacer"})
+        value_style = (
+            "margin-top:8px;font-size:1.25rem;font-weight:700;line-height:1;letter-spacing:0;"
+        )
         if tone:
             value_style += f"color:rgb(var(--v-theme-{tone}));"
         return {
-            "component": "div",
+            "component": "VCard",
             "props": {
-                "class": "app-card-shell app-card-colorful",
-                "style": f"--app-card-accent-rgb: var(--v-theme-{accent});padding:10px 12px;min-width:0;",
+                "variant": "tonal",
+                "color": accent,
+                "class": "mp-metric-card",
             },
             "content": [
                 {
                     "component": "div",
                     "props": {
-                        "style": (
-                            "display:flex;align-items:center;gap:6px;min-width:0;"
-                            f"color:{_MUTED_TEXT};font-size:.75rem;font-weight:600;"
-                            "line-height:1.25;overflow:hidden;text-overflow:ellipsis;"
-                            "white-space:nowrap;"
-                        )
+                        "class": "mp-metric-head",
+                        "style": "display:flex;align-items:center;gap:6px;",
                     },
                     "content": head_children,
                 },
@@ -1840,11 +1690,8 @@ class DelayedUpload115(_PluginBase):
                 {
                     "component": "div",
                     "props": {
-                        "style": (
-                            f"margin-top:4px;color:{_MUTED_TEXT};font-size:.72rem;"
-                            "line-height:1.25;white-space:nowrap;overflow:hidden;"
-                            "text-overflow:ellipsis;"
-                        )
+                        "class": "text-caption text-medium-emphasis",
+                        "style": "margin-top:4px;",
                     },
                     "text": note,
                 },
@@ -1854,7 +1701,7 @@ class DelayedUpload115(_PluginBase):
     @staticmethod
     def _metric_strip(cells: List[dict]) -> dict:
         """
-        构造自适应换行的概览统计卡片网格。
+        构造概览统计卡片网格；类名含 grid 让 App 原生渲染器按多列网格展示。
 
         :param cells: 指标卡片列表
         :return: div 组件字典
@@ -1862,10 +1709,11 @@ class DelayedUpload115(_PluginBase):
         return {
             "component": "div",
             "props": {
+                "class": "mp-metrics-grid",
                 "style": (
                     "display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));"
                     "gap:8px;margin-top:10px;"
-                )
+                ),
             },
             "content": cells,
         }
@@ -1873,28 +1721,27 @@ class DelayedUpload115(_PluginBase):
     @staticmethod
     def _notice(text: str, tone: str = "info") -> dict:
         """
-        构造轻量内联提示条（非 VAlert 灰底块）。
+        构造语义提示条（VAlert），Web 与 App 均可原生识别。
 
         :param text: 提示文本
         :param tone: 语义色
-        :return: div 组件字典
+        :return: VAlert 组件字典
         """
         return {
-            "component": "div",
+            "component": "VAlert",
             "props": {
-                "style": (
-                    f"margin-top:12px;padding:8px 12px;border-radius:8px;font-size:12px;"
-                    f"line-height:1.5;background:rgba(var(--v-theme-{tone}), 0.08);"
-                    f"color:rgb(var(--v-theme-{tone}));"
-                )
+                "type": tone,
+                "variant": "tonal",
+                "density": "compact",
+                "text": text,
+                "class": "mt-2",
             },
-            "text": text,
         }
 
     @staticmethod
     def _empty_placeholder(icon: str, title: str, hint: str) -> dict:
         """
-        构造虚线边框的空态占位块。
+        构造空态占位块（Web 显示虚线边框，App 纵向居中展示）。
 
         :param icon: 图标名
         :param title: 空态标题
@@ -1904,10 +1751,11 @@ class DelayedUpload115(_PluginBase):
         return {
             "component": "div",
             "props": {
+                "class": "mp-empty-state text-center",
                 "style": (
                     "margin-top:10px;border:1px dashed rgba(var(--v-border-color), 0.24);"
                     "border-radius:12px;padding:22px 16px;text-align:center;"
-                )
+                ),
             },
             "content": [
                 {
@@ -1917,12 +1765,18 @@ class DelayedUpload115(_PluginBase):
                 },
                 {
                     "component": "div",
-                    "props": {"class": "text-body-2 font-weight-medium", "style": "margin-top:6px;"},
+                    "props": {
+                        "class": "text-body-2 font-weight-medium",
+                        "style": "margin-top:6px;",
+                    },
                     "text": title,
                 },
                 {
                     "component": "div",
-                    "props": {"class": "text-caption text-medium-emphasis", "style": "margin-top:2px;"},
+                    "props": {
+                        "class": "text-caption text-medium-emphasis",
+                        "style": "margin-top:2px;",
+                    },
                     "text": hint,
                 },
             ],
@@ -2002,57 +1856,37 @@ class DelayedUpload115(_PluginBase):
         headers: List[str], widths: List[str], rows: List[List[dict]]
     ) -> dict:
         """
-        构造带横向滚动的细线表格（列宽固定，文件名列自适应）。
+        构造表格：直接输出 VTable + thead/tbody，使 Web 与 App 原生表格都能识别。
 
         :param headers: 表头文本列表
         :param widths: 与表头等长的列宽列表（空字符串表示自适应列）
         :param rows: 行数据（每行为单元格字典列表）
-        :return: div 组件字典
+        :return: VTable 组件字典
         """
-        col_components: List[dict] = []
-        for width in widths:
-            col: Dict[str, Any] = {"component": "col"}
+        header_cells: List[dict] = []
+        for header, width in zip(headers, widths):
+            style = _TH_STYLE
             if width:
-                col["props"] = {"style": f"width:{width};"}
-            col_components.append(col)
+                style += f"width:{width};"
+            header_cells.append(
+                {
+                    "component": "th",
+                    "props": {"scope": "col", "style": style},
+                    "text": header,
+                }
+            )
         return {
-            "component": "div",
-            "props": {"style": "overflow-x:auto;"},
+            "component": "VTable",
+            "props": {"class": "mp-table"},
             "content": [
                 {
-                    "component": "table",
-                    "props": {
-                        "style": (
-                            "width:100%;min-width:560px;border-collapse:collapse;"
-                            "table-layout:fixed;"
-                        )
-                    },
-                    "content": [
-                        {"component": "colgroup", "content": col_components},
-                        {
-                            "component": "thead",
-                            "content": [
-                                {
-                                    "component": "tr",
-                                    "content": [
-                                        {
-                                            "component": "th",
-                                            "props": {"scope": "col", "style": _TH_STYLE},
-                                            "text": header,
-                                        }
-                                        for header in headers
-                                    ],
-                                }
-                            ],
-                        },
-                        {
-                            "component": "tbody",
-                            "content": [
-                                {"component": "tr", "content": row} for row in rows
-                            ],
-                        },
-                    ],
-                }
+                    "component": "thead",
+                    "content": [{"component": "tr", "content": header_cells}],
+                },
+                {
+                    "component": "tbody",
+                    "content": [{"component": "tr", "content": row} for row in rows],
+                },
             ],
         }
 
