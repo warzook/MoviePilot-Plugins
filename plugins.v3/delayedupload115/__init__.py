@@ -335,7 +335,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.0"
+    plugin_version = "0.5.1"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -486,6 +486,54 @@ class DelayedUpload115(_PluginBase):
         parts = [part for part in (Path(root).name if root else "", rel_parent) if part]
         return "/".join(parts)
 
+    @staticmethod
+    def _remote_folder(path: str) -> str:
+        """
+        提取 115 目标路径所在目录。
+
+        通知条目已用标题展示文件名，正文只需给出所在目录，避免文件名重复出现。
+
+        :param path: 115 远端 POSIX 路径
+        :return: 目录路径；无法提取时为空字符串
+        """
+        text = str(path or "").strip()
+        if not text:
+            return ""
+        parent = PurePosixPath(text).parent.as_posix()
+        return "" if parent in ("", ".") else parent
+
+    def _skipped_detail(self, message: str) -> str:
+        """
+        精简单个「已存在跳过」事件的通知说明，去掉重复的文件名。
+
+        :param message: 上传结果说明
+        :return: 通知用说明文本
+        """
+        prefix = "115 已存在同名文件:"
+        if message.startswith(prefix):
+            folder = self._remote_folder(message[len(prefix) :].strip())
+            if folder:
+                return f"目标文件夹已有同名文件：{folder}"
+        return message
+
+    def _uncertain_detail(self, message: str) -> str:
+        """
+        精简单个「结果不确定」事件的通知说明，保留目标目录与异常原因。
+
+        :param message: 上传结果说明
+        :return: 通知用说明文本
+        """
+        prefix = "上传结果不确定（"
+        marker = "），请人工核对"
+        index = message.find(marker, len(prefix)) if message.startswith(prefix) else -1
+        if index > 0:
+            folder = self._remote_folder(message[len(prefix) : index].strip())
+            reason = message[index + len(marker) :].lstrip(":： ").strip()
+            if folder:
+                detail = f"上传结果不确定，请人工核对：{folder}"
+                return f"{detail}（{reason}）" if reason else detail
+        return message
+
     def _event_detail(self, event: Dict[str, Any], show_source: bool) -> str:
         """
         生成单条事件在通知中的可读说明。
@@ -504,7 +552,12 @@ class DelayedUpload115(_PluginBase):
             else:
                 detail = f"已达重试上限（共尝试 {attempts} 次）：{message}"
         elif action == "uploaded":
-            detail = f"已上传至 {message}"
+            folder = self._remote_folder(message)
+            detail = f"已上传至 {folder}" if folder else message
+        elif action == "skipped":
+            detail = self._skipped_detail(message)
+        elif action == "uncertain":
+            detail = self._uncertain_detail(message)
         else:
             detail = message
         if len(detail) > _NOTICE_MESSAGE_LIMIT:
@@ -531,12 +584,14 @@ class DelayedUpload115(_PluginBase):
         counts = self._notice_counts(events)
         roots = {str(event.get("root") or "") for event in events if event.get("root")}
         show_source = len(roots) > 1
+        processed = counts["uploaded"] + counts["skipped"]
         fields = [
             NotificationField("上传成功", str(counts["uploaded"])),
             NotificationField("已存在跳过", str(counts["skipped"])),
             NotificationField("上传失败", str(counts["failed"])),
             NotificationField("结果不确定", str(counts["uncertain"])),
-            NotificationField("当前待上传", str(pending_count), full_width=True),
+            NotificationField("当前待上传", str(pending_count)),
+            NotificationField("本轮完成", str(processed)),
         ]
         blocks: List[NotificationBlock] = []
         groups = (

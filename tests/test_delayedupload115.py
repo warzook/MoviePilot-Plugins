@@ -968,8 +968,12 @@ def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
     assert fields["上传成功"] == "1"
     assert fields["上传失败"] == "0"
     assert fields["当前待上传"] == "0"
-    texts = [block.text or "" for block in content.blocks]
-    assert any("已上传至 /待整理/a.mkv" in text for text in texts)
+    assert fields["本轮完成"] == "1"
+    assert len(content.fields) == 6
+    assert all(not item.full_width for item in content.fields)
+    item_block = next(block for block in content.blocks if block.title == "a.mkv")
+    # 通知正文不再重复标题中的文件名，只展示所在目录
+    assert item_block.text == "已上传至 /待整理"
     assert payload["template_vars"]["uploaded"] == 1
     assert payload["template_vars"]["failed"] == 0
     assert payload["template_vars"]["events"][0]["name"] == "a.mkv"
@@ -1040,7 +1044,85 @@ def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
     payload = sent[0]
     assert payload["template_vars"]["skipped"] == 1
     assert "已存在" in payload["text"]
+    rich = payload["rich_content"]
+    fields = {item.label: item.value for item in rich.fields}
+    assert fields["已存在跳过"] == "1"
+    assert fields["本轮完成"] == "1"
+    item_block = next(block for block in rich.blocks if block.title == "c.mkv")
+    assert item_block.text == "目标文件夹已有同名文件：/待整理"
     assert not fake.uploaded
+
+
+def test_notification_content_groups_and_compact_details(plugin_factory):
+    """富文本通知按故障优先分组，摘要 6 格对称排布，明细精简且保留必要信息。"""
+    plugin, _ = plugin_factory(FakeU115())
+    events = [
+        {
+            "name": "失败剧集.mkv",
+            "action": "failed",
+            "message": "上传到 115 异常: 网络超时",
+            "root": "/downloads/剧集",
+            "rel_parent": "S01",
+            "attempts": 1,
+            "retry_seconds": 600,
+        },
+        {
+            "name": "待核对电影.mkv",
+            "action": "uncertain",
+            "message": "上传结果不确定（/待刮削/电影/待核对电影.mkv），请人工核对: 连接中断",
+            "root": "/downloads/电影",
+            "rel_parent": "",
+        },
+        {
+            "name": "成功剧集.mkv",
+            "action": "uploaded",
+            "message": "/待刮削/剧集/某剧 (2026) [tmdid=1]/Season 1/成功剧集.mkv",
+            "root": "/downloads/剧集",
+            "rel_parent": "S01",
+        },
+        {
+            "name": "跳过电影.mkv",
+            "action": "skipped",
+            "message": "115 已存在同名文件: /待刮削/电影/跳过电影.mkv",
+            "root": "/downloads/电影",
+            "rel_parent": "",
+        },
+    ]
+    content = plugin._build_notification_content(
+        events, pending_count=3, now=1000, footer="测试页脚"
+    )
+    assert [(item.label, item.value) for item in content.fields] == [
+        ("上传成功", "1"),
+        ("已存在跳过", "1"),
+        ("上传失败", "1"),
+        ("结果不确定", "1"),
+        ("当前待上传", "3"),
+        ("本轮完成", "2"),
+    ]
+    headings = [block.title for block in content.blocks if block.text is None]
+    assert headings == [
+        "❌ 上传失败 · 1",
+        "⚠️ 结果不确定 · 1",
+        "✅ 上传成功 · 1",
+        "⏭ 已存在跳过 · 1",
+    ]
+    details = {block.title: block.text for block in content.blocks if block.text is not None}
+    assert details["失败剧集.mkv"] == (
+        "[剧集/S01] 第 1 次失败，10 分钟后重试：上传到 115 异常: 网络超时"
+    )
+    assert details["待核对电影.mkv"] == (
+        "[电影] 上传结果不确定，请人工核对：/待刮削/电影（连接中断）"
+    )
+    assert details["成功剧集.mkv"] == (
+        "[剧集/S01] 已上传至 /待刮削/剧集/某剧 (2026) [tmdid=1]/Season 1"
+    )
+    assert details["跳过电影.mkv"] == (
+        "[电影] 目标文件夹已有同名文件：/待刮削/电影"
+    )
+    assert content.footer == "测试页脚"
+    plain = content.plain_text()
+    assert "当前待上传: 3" in plain
+    assert "本轮完成: 2" in plain
 
 
 def test_get_notification_types_declares_scan_result(plugin_factory):
@@ -1059,3 +1141,10 @@ def test_get_notification_types_declares_scan_result(plugin_factory):
     assert item.sample.variables["uploaded"] == 1
     assert item.sample.variables["failed"] == 1
     assert "示例电影.mkv" in item.sample.text
+    sample_fields = {field.label: field.value for field in item.sample.content.fields}
+    assert sample_fields["本轮完成"] == "1"
+    assert sample_fields["当前待上传"] == "2"
+    sample_uploaded = next(
+        block for block in item.sample.content.blocks if block.title == "示例电影.mkv"
+    )
+    assert sample_uploaded.text == "已上传至 /待整理"
