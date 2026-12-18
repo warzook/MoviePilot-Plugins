@@ -660,17 +660,14 @@
   inset: 0;
   border-radius: inherit;
   background-image: linear-gradient(
-    -45deg,
-    rgba(255, 255, 255, 0.34) 25%,
-    transparent 25%,
-    transparent 50%,
-    rgba(255, 255, 255, 0.34) 50%,
-    rgba(255, 255, 255, 0.34) 75%,
-    transparent 75%,
-    transparent
+    105deg,
+    rgba(255, 255, 255, 0) 35%,
+    rgba(255, 255, 255, 0.42) 50%,
+    rgba(255, 255, 255, 0) 65%
   );
-  background-size: 12px 12px;
-  animation: du-stripes 0.75s linear infinite;
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  animation: du-sheen 1.8s ease-in-out infinite;
 }
 
 .du-progress--verifying .du-progress-bar {
@@ -734,12 +731,13 @@
   }
 }
 
-@keyframes du-stripes {
-  from {
-    background-position: 0 0;
+@keyframes du-sheen {
+  0% {
+    background-position: 130% 0;
   }
-  to {
-    background-position: 12px 0;
+  60%,
+  100% {
+    background-position: -30% 0;
   }
 }
 
