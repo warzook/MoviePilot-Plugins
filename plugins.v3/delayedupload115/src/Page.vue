@@ -459,10 +459,14 @@ onBeforeUnmount(() => {
                   <div class="du-file-name">{{ item.name }}</div>
                   <div v-if="item.parent" class="du-file-parent">{{ item.parent }}</div>
                 </div>
-                <span class="du-chip du-chip--error">上传失败</span>
+                <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
               </div>
               <div class="du-item-meta">
                 <span>{{ item.time }}</span>
+                <template v-if="item.retry_text">
+                  <span class="du-dot-sep">·</span>
+                  <span>{{ item.retry_text }}</span>
+                </template>
               </div>
               <div v-if="item.message" class="du-file-note">{{ item.message }}</div>
             </div>
@@ -484,7 +488,7 @@ onBeforeUnmount(() => {
             <VIcon icon="mdi-check-circle-outline" size="24" aria-hidden="true" />
           </div>
           <div class="du-empty-title">暂无失败文件</div>
-          <div class="du-empty-hint">上传失败的文件会在这里列出，并给出原因与重试信息。</div>
+          <div class="du-empty-hint">上传失败或等待重试的文件会在这里列出，并给出原因与重试信息。</div>
         </div>
       </section>
 

@@ -403,7 +403,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.12"
+    plugin_version = "0.5.13"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1012,6 +1012,38 @@ class DelayedUpload115(_PluginBase):
             )
 
         failed_files: List[Dict[str, Any]] = []
+        retry_pairs = sorted(
+            (
+                (path, item)
+                for path, item in pending.items()
+                if isinstance(item, dict) and int(item.get("attempts") or 0) > 0
+            ),
+            key=lambda pair: float(pair[1].get("due_at", 0)),
+        )
+        for path, item in retry_pairs:
+            attempts = int(item.get("attempts") or 0)
+            remaining = float(item.get("due_at", 0)) - now
+            retry_text = (
+                f"约 {_format_wait(remaining)}后重试"
+                if remaining > 0
+                else "等待下一轮扫描重试"
+            )
+            failed_files.append(
+                {
+                    "key": f"retry:{path}",
+                    "name": Path(path).name,
+                    "parent": self._display_parent(
+                        Path(path), item.get("root"), item.get("rel_parent")
+                    ),
+                    "time": _format_time(
+                        item.get("last_failed_at") or item.get("due_at")
+                    ),
+                    "message": str(item.get("last_error") or ""),
+                    "status_label": f"重试中 {attempts}/{_MAX_RETRIES}",
+                    "status_tone": "warning",
+                    "retry_text": retry_text,
+                }
+            )
         failed_pairs = [
             (path, item)
             for path, item in failed.items()
@@ -1019,6 +1051,7 @@ class DelayedUpload115(_PluginBase):
         ]
         failed_pairs.sort(key=lambda pair: float(pair[1].get("time", 0)), reverse=True)
         for path, item in failed_pairs[:50]:
+            uncertain = item.get("kind") == "uncertain"
             failed_files.append(
                 {
                     "key": f"failed:{path}",
@@ -1026,6 +1059,9 @@ class DelayedUpload115(_PluginBase):
                     "parent": self._display_parent(Path(path), item.get("root")),
                     "time": _format_time(item.get("time")),
                     "message": str(item.get("message") or ""),
+                    "status_label": "结果不确定" if uncertain else "上传失败",
+                    "status_tone": "warning" if uncertain else "error",
+                    "retry_text": "",
                 }
             )
 
@@ -1103,7 +1139,7 @@ class DelayedUpload115(_PluginBase):
                     "pending": len(pending),
                     "pending_note": pending_note,
                     "watching": len(watching),
-                    "failed": len(failed),
+                    "failed": len(failed_files),
                 },
                 "current": current_info,
                 "settings": {
@@ -1711,6 +1747,7 @@ class DelayedUpload115(_PluginBase):
                 "size": stat.st_size,
                 "mtime": stat.st_mtime,
                 "root": root_str,
+                "kind": "uncertain",
             }
             event["action"] = "uncertain"
             self._record_history(state, entry)
@@ -1719,6 +1756,7 @@ class DelayedUpload115(_PluginBase):
             attempts = int(item.get("attempts") or 0) + 1
             item["attempts"] = attempts
             item["last_error"] = message
+            item["last_failed_at"] = now
             event["action"] = "failed"
             event["attempts"] = attempts
             self._record_history(state, entry)
@@ -1732,6 +1770,7 @@ class DelayedUpload115(_PluginBase):
                     "size": stat.st_size,
                     "mtime": stat.st_mtime,
                     "root": root_str,
+                    "kind": "failed",
                 }
                 event["retry_seconds"] = None
                 logger.error(

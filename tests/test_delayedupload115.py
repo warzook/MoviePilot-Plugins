@@ -326,6 +326,7 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
     assert item["due_at"] == 2160 + 600
+    assert item["last_failed_at"] == 2160
 
     plugin._scan_once(2760)  # 第 2 次失败 → 30 分钟后第 2 次重试
     item = store["state"]["pending"][str(target)]
@@ -341,6 +342,7 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     state = store["state"]
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
+    assert state["failed"][str(target)]["kind"] == "failed"
     assert str(target) in state["processed"]
     assert len(fake.uploaded) == 4
 
@@ -415,6 +417,7 @@ def test_uncertain_upload_is_not_retried(plugin_factory, tmp_path):
 
     state = store["state"]
     assert str(target) in state["failed"]
+    assert state["failed"][str(target)]["kind"] == "uncertain"
     assert str(target) not in state["pending"]
     assert "人工核对" in state["failed"][str(target)]["message"]
     assert len(fake.uploaded) == 1
@@ -621,7 +624,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
         "pending": 2,
         "pending_note": "最早约 1 分钟后",
         "watching": 1,
-        "failed": 1,
+        "failed": 2,
     }
     assert data["settings"] == {
         "delay_minutes": 10,
@@ -645,8 +648,18 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert "10 分钟" in queue[2]["due"]
     assert queue[1]["size"] == "2.0 KB"
 
-    assert data["failed_files"][0]["name"] == "c.mkv"
-    assert data["failed_files"][0]["message"] == "上传结果不确定，请人工核对"
+    # 失败标签页同时列出重试中的失败与最终失败：重试中在前
+    failed_files = data["failed_files"]
+    assert [item["name"] for item in failed_files] == ["b.mkv", "c.mkv"]
+    assert failed_files[0]["status_label"] == f"重试中 1/{mod._MAX_RETRIES}"
+    assert failed_files[0]["status_tone"] == "warning"
+    assert failed_files[0]["message"] == "115 上传返回空结果"
+    assert "重试" in failed_files[0]["retry_text"]
+    assert failed_files[0]["parent"] == "sub"
+    assert failed_files[1]["status_label"] == "上传失败"
+    assert failed_files[1]["status_tone"] == "error"
+    assert failed_files[1]["message"] == "上传结果不确定，请人工核对"
+    assert failed_files[1]["retry_text"] == ""
 
     history = data["history"]
     assert [item["action_label"] for item in history] == ["上传成功", "失败"]
