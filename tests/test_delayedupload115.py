@@ -8,6 +8,7 @@ get_data/save_data，115 存储替换为 Fake 客户端。
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -318,7 +319,7 @@ def test_existing_target_is_skipped(plugin_factory, tmp_path):
 
 
 def test_failure_retry_then_give_up(plugin_factory, tmp_path):
-    """上传失败按 10 分钟/30 分钟/1 小时退避重试，3 次重试后记录到失败列表且不再自动重试。"""
+    """上传失败按 30 分钟/1.5 小时/3 小时退避重试，3 次重试后记录到失败列表且不再自动重试。"""
     target = tmp_path / "b.mkv"
     write_file(target, b"bbb", mtime=1000)
     fake = FakeU115(upload_results=[None, None, None, None])
@@ -330,23 +331,23 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     plugin._scan_once(2100)  # 待上传，到期 2160
     assert store["state"]["pending"][str(target)]["due_at"] == 2160
 
-    plugin._scan_once(2160)  # 第 1 次失败 → 10 分钟后第 1 次重试
+    plugin._scan_once(2160)  # 第 1 次失败 → 30 分钟后第 1 次重试
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
-    assert item["due_at"] == 2160 + 600
+    assert item["due_at"] == 2160 + 1800
     assert item["last_failed_at"] == 2160
 
-    plugin._scan_once(2760)  # 第 2 次失败 → 30 分钟后第 2 次重试
+    plugin._scan_once(3960)  # 第 2 次失败 → 1.5 小时后第 2 次重试
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 2
-    assert item["due_at"] == 2760 + 1800
+    assert item["due_at"] == 3960 + 5400
 
-    plugin._scan_once(4560)  # 第 3 次失败 → 1 小时后第 3 次重试
+    plugin._scan_once(9360)  # 第 3 次失败 → 3 小时后第 3 次重试
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 3
-    assert item["due_at"] == 4560 + 3600
+    assert item["due_at"] == 9360 + 10800
 
-    plugin._scan_once(8160)  # 第 4 次失败 → 超过 3 次重试上限，放弃
+    plugin._scan_once(20160)  # 第 4 次失败 → 超过 3 次重试上限，放弃
     state = store["state"]
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
@@ -355,13 +356,14 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     assert len(fake.uploaded) == 4
 
     # 之后不再重试
-    plugin._scan_once(9000)
+    plugin._scan_once(30000)
     assert len(fake.uploaded) == 4
 
+    assert mod._RETRY_DELAYS_SECONDS == (1800, 5400, 10800)
     assert mod._format_wait(600) == "10 分钟"
     assert mod._format_wait(1800) == "30 分钟"
-    assert mod._format_wait(3600) == "1 小时"
     assert mod._format_wait(5400) == "1.5 小时"
+    assert mod._format_wait(10800) == "3 小时"
 
 
 def test_file_change_during_delay_resets_timer(plugin_factory, tmp_path):
@@ -536,6 +538,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
         "keep_structure",
         "delete_after_upload",
         "upload_existing",
+        "rapid_only",
         "notify",
         "rich_notify",
         "onlyonce",
@@ -547,6 +550,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["keep_structure"] is True
     assert defaults["delete_after_upload"] is False
     assert defaults["upload_existing"] is False
+    assert defaults["rapid_only"] is False
     assert defaults["notify"] is False
     assert defaults["rich_notify"] is True
     assert defaults["onlyonce"] is False
@@ -638,6 +642,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
         "delay_minutes": 10,
         "stable_seconds": 30,
         "scan_interval_minutes": 1,
+        "rapid_only": False,
     }
 
     # 队列按到期时间排序：重试中的 b.mkv 在前，延迟等待的 a.mkv 随后，观察中的 watch.mkv 最后
@@ -697,7 +702,8 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
-    assert "延迟上传" in labels and len(labels) == 10
+    assert "延迟上传" in labels and len(labels) == 11
+    assert "只秒传模式" in labels
 
 
 def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path):
@@ -1115,25 +1121,25 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
 
     plugin._scan_once(2000)
     plugin._scan_once(2100)
-    plugin._scan_once(2160)  # 第 1 次失败，10 分钟后重试
+    plugin._scan_once(2160)  # 第 1 次失败，30 分钟后重试
     assert len(sent) == 1
     first = sent[0]
     assert "rich_content" not in first
     assert first["notice_type"] == mod._NOTICE_TYPE
-    assert "第 1 次失败，10 分钟后重试" in first["text"]
+    assert "第 1 次失败，30 分钟后重试" in first["text"]
     assert first["template_vars"]["failed"] == 1
 
-    plugin._scan_once(2760)  # 第 2 次失败，30 分钟后重试
-    plugin._scan_once(4560)  # 第 3 次失败，1 小时后重试
-    plugin._scan_once(8160)  # 第 4 次失败，达到上限
+    plugin._scan_once(3960)  # 第 2 次失败，1.5 小时后重试
+    plugin._scan_once(9360)  # 第 3 次失败，3 小时后重试
+    plugin._scan_once(20160)  # 第 4 次失败，达到上限
     assert len(sent) == 4
-    assert "30 分钟后重试" in sent[1]["text"]
-    assert "1 小时后重试" in sent[2]["text"]
+    assert "1.5 小时后重试" in sent[1]["text"]
+    assert "3 小时后重试" in sent[2]["text"]
     assert "已达重试上限（共尝试 4 次）" in sent[3]["text"]
     assert str(target) in store["state"]["failed"]
 
     # 已进入失败列表，后续扫描不再重复通知
-    plugin._scan_once(20000)
+    plugin._scan_once(30000)
     assert len(sent) == 4
 
 
@@ -1512,3 +1518,152 @@ def test_state_api_lists_two_active_async_uploads(plugin_factory, tmp_path, monk
         release.set()
         assert _wait_uploads(plugin)
     assert plugin.api_state()["data"]["currents"] == []
+
+
+class RapidFakeU115(FakeU115):
+    """模拟支持 115 秒传初始化接口的客户端。"""
+
+    def __init__(self, init_responses: Optional[list] = None, **kwargs):
+        super().__init__(**kwargs)
+        self.init_responses = list(init_responses) if init_responses is not None else []
+        self.init_calls = []
+
+    def _request_api(self, method, endpoint, result_key=None, **kwargs):
+        self.init_calls.append(
+            {
+                "method": method,
+                "endpoint": endpoint,
+                "data": dict(kwargs.get("data") or {}),
+            }
+        )
+        if self.init_responses:
+            return self.init_responses.pop(0)
+        return {"state": True, "data": {"status": 2}}
+
+
+def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
+    """只秒传模式命中时直接完成，不调用普通上传，并提交正确的秒传校验参数。"""
+    target = tmp_path / "rapid.mkv"
+    write_file(target, b"abc", mtime=1000)
+    fake = RapidFakeU115()
+    plugin, store = plugin_factory(
+        fake, rapid_only=True, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert fake.uploaded == []
+    assert len(fake.init_calls) == 1
+    call = fake.init_calls[0]
+    assert call["method"] == "POST"
+    assert call["endpoint"] == "/open/upload/init"
+    data = call["data"]
+    assert data["file_name"] == "rapid.mkv"
+    assert data["file_size"] == 3
+    assert data["target"] == "U_1_dir-id"
+    expect_sha1 = hashlib.sha1(b"abc").hexdigest()
+    assert data["fileid"] == expect_sha1
+    assert data["preid"] == expect_sha1
+
+    state = store["state"]
+    assert str(target) in state["processed"]
+    assert str(target) not in state["pending"]
+    assert state["history"][-1]["action"] == "uploaded"
+    assert state["history"][-1]["message"] == "/待整理/rapid.mkv"
+
+    payload = plugin.api_state()["data"]
+    assert payload["settings"]["rapid_only"] is True
+    rows = {row["label"]: row["value"] for row in payload["config_rows"]}
+    assert rows["只秒传模式"] == "是"
+
+
+def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
+    """秒传返回二次抽样校验时按服务端区间计算 sign_val 再次提交。"""
+    target = tmp_path / "verify.mkv"
+    write_file(target, b"abcdef", mtime=1000)
+    fake = RapidFakeU115(
+        init_responses=[
+            {
+                "state": True,
+                "data": {
+                    "status": 0,
+                    "code": 700,
+                    "sign_check": "0-2",
+                    "pick_code": "pick-1",
+                    "sign_key": "key-1",
+                },
+            },
+            {"state": True, "data": {"status": 2}},
+        ]
+    )
+    plugin, store = plugin_factory(
+        fake, rapid_only=True, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert fake.uploaded == []
+    assert len(fake.init_calls) == 2
+    second = fake.init_calls[1]["data"]
+    assert second["pick_code"] == "pick-1"
+    assert second["sign_key"] == "key-1"
+    assert second["sign_val"] == hashlib.sha1(b"abc").hexdigest().upper()
+    assert second["fileid"] == hashlib.sha1(b"abcdef").hexdigest()
+    assert store["state"]["history"][-1]["action"] == "uploaded"
+
+
+def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
+    """只秒传未命中云端文件时不实际上传，按失败重试 30 分钟/1.5 小时/3 小时后退入失败列表。"""
+    target = tmp_path / "miss.mkv"
+    write_file(target, b"miss", mtime=1000)
+    miss = {"state": True, "data": {"status": 0}}
+    fake = RapidFakeU115(init_responses=[miss, miss, miss, miss])
+    plugin, store = plugin_factory(
+        fake, rapid_only=True, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)  # 第 1 次未命中 -> 30 分钟后重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 1
+    assert item["due_at"] == 2160 + 1800
+    assert "只秒传模式" in item["last_error"]
+    assert fake.uploaded == []
+    assert store["state"]["history"][-1]["action"] == "failed"
+
+    plugin._scan_once(3960)  # 第 2 次 -> 1.5 小时后重试
+    assert store["state"]["pending"][str(target)]["due_at"] == 3960 + 5400
+    plugin._scan_once(9360)  # 第 3 次 -> 3 小时后重试
+    assert store["state"]["pending"][str(target)]["due_at"] == 9360 + 10800
+    plugin._scan_once(20160)  # 第 4 次 -> 达到上限
+    state = store["state"]
+    assert str(target) not in state["pending"]
+    assert str(target) in state["failed"]
+    assert state["failed"][str(target)]["kind"] == "failed"
+    assert "只秒传模式" in state["failed"][str(target)]["message"]
+    assert len(fake.init_calls) == 4
+    assert fake.uploaded == []
+
+
+def test_rapid_only_client_without_api_reports_failure(plugin_factory, tmp_path):
+    """客户端不支持秒传接口时明确报错，不会回退到普通上传。"""
+    target = tmp_path / "plain.mkv"
+    write_file(target, b"plain", mtime=1000)
+    fake = FakeU115()
+    plugin, store = plugin_factory(
+        fake, rapid_only=True, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    assert fake.uploaded == []
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 1
+    assert item["last_error"] == "当前 115 存储客户端不支持只秒传"

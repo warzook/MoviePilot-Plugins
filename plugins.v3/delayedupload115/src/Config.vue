@@ -34,6 +34,7 @@ const DEFAULTS = {
   keep_structure: true,
   delete_after_upload: false,
   upload_existing: false,
+  rapid_only: false,
   notify: false,
   rich_notify: true,
   onlyonce: false,
@@ -52,6 +53,7 @@ function hydrate(config) {
   draft.keep_structure = Boolean(merged.keep_structure)
   draft.delete_after_upload = Boolean(merged.delete_after_upload)
   draft.upload_existing = Boolean(merged.upload_existing)
+  draft.rapid_only = Boolean(merged.rapid_only)
   draft.notify = Boolean(merged.notify)
   draft.rich_notify = Boolean(merged.rich_notify)
 }
@@ -119,6 +121,7 @@ function handleSave() {
     keep_structure: Boolean(draft.keep_structure),
     delete_after_upload: Boolean(draft.delete_after_upload),
     upload_existing: Boolean(draft.upload_existing),
+    rapid_only: Boolean(draft.rapid_only),
     notify: Boolean(draft.notify),
     rich_notify: Boolean(draft.rich_notify),
     onlyonce: Boolean(draft.onlyonce),
@@ -279,9 +282,9 @@ onMounted(() => {
       <section class="du-card du-form-card">
         <div class="du-section-head">
           <h2 class="du-section-title">行为选项</h2>
-          <p class="du-section-desc">控制子目录结构、上传后处理与历史文件策略</p>
+          <p class="du-section-desc">控制子目录结构、上传后处理、历史文件与秒传策略</p>
         </div>
-        <div class="du-options du-options--three">
+        <div class="du-options">
           <div class="du-option">
             <div class="du-option-text">
               <div class="du-option-label">保留子目录结构</div>
@@ -302,6 +305,13 @@ onMounted(() => {
               <div class="du-option-hint">关闭时只处理启用后新增或变化的文件</div>
             </div>
             <VSwitch v-model="draft.upload_existing" :color="ACCENT" hide-details density="compact" />
+          </div>
+          <div class="du-option">
+            <div class="du-option-text">
+              <div class="du-option-label">只秒传</div>
+              <div class="du-option-hint">只尝试 115 秒传，云端无相同文件时不实际传输</div>
+            </div>
+            <VSwitch v-model="draft.rapid_only" :color="ACCENT" hide-details density="compact" />
           </div>
         </div>
       </section>
@@ -333,7 +343,8 @@ onMounted(() => {
       <div class="du-note-card">
         工作方式：按「目录映射」逐行监控本地目录，文件稳定后延迟指定时间，上传到该目录对应的 115
         目标文件夹（保留子目录结构时拼接相对子目录，同名跳过）。依赖系统设置中已登录的 115 存储；失败自动重试
-        3 次（分别等待 10 分钟、30 分钟、1 小时），超过上限的文件会在详情页列出，替换文件后可重新触发。
+        3 次（分别等待 30 分钟、1.5 小时、3 小时），超过上限的文件会在详情页列出，替换文件后可重新触发。
+        开启「只秒传」后只尝试 115 秒传、不实际传输文件内容，云端无相同文件时按失败处理并重试。
       </div>
     </div>
 

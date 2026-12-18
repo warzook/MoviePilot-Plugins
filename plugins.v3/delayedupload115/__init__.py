@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import time
@@ -46,8 +47,8 @@ _UPLOAD_PHASE_META = {
 _STATE_KEY = "state"
 # 历史记录保留条数
 _HISTORY_LIMIT = 100
-# 上传失败后的重试间隔（秒）：第 1/2/3 次重试分别等待 10 分钟、30 分钟、1 小时
-_RETRY_DELAYS_SECONDS = (10 * 60, 30 * 60, 60 * 60)
+# 上传失败后的重试间隔（秒）：第 1/2/3 次重试分别等待 30 分钟、1.5 小时、3 小时
+_RETRY_DELAYS_SECONDS = (30 * 60, 90 * 60, 180 * 60)
 # 单个文件最大重试次数
 _MAX_RETRIES = len(_RETRY_DELAYS_SECONDS)
 # 同一轮扫描内允许同时上传的文件数
@@ -360,7 +361,7 @@ def _format_wait(seconds: Any) -> str:
     将等待秒数格式化为易读的间隔文本。
 
     :param seconds: 秒数
-    :return: 形如 10 分钟 / 30 分钟 / 1 小时 的文本
+    :return: 形如 30 分钟 / 1.5 小时 / 3 小时 的文本
     """
     try:
         total = max(0, int(float(seconds)))
@@ -398,6 +399,8 @@ def _same_local_day(timestamp: Any, now: float) -> bool:
 class DelayedUpload115(_PluginBase):
     """
     监控本地文件夹并将新增文件延迟上传到 115 指定文件夹。
+
+    支持「只秒传」模式：仅尝试 115 秒传，不实际传输文件内容。
     """
 
     plugin_name = "115延迟上传"
@@ -406,7 +409,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.17"
+    plugin_version = "0.5.18"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -424,6 +427,8 @@ class DelayedUpload115(_PluginBase):
     _keep_structure: bool = True
     _delete_after_upload: bool = False
     _upload_existing: bool = False
+    # 只秒传模式：开启后只尝试 115 秒传，不实际传输文件内容
+    _rapid_only: bool = False
     # 一次性开关：保存配置后立即执行一轮扫描，随后自动关闭
     _onlyonce: bool = False
     # 通知开关：仅当扫描产生上传结果变化时推送
@@ -489,6 +494,7 @@ class DelayedUpload115(_PluginBase):
         self._keep_structure = _as_bool(config.get("keep_structure"), True)
         self._delete_after_upload = _as_bool(config.get("delete_after_upload"), False)
         self._upload_existing = _as_bool(config.get("upload_existing"), False)
+        self._rapid_only = _as_bool(config.get("rapid_only"), False)
         self._onlyonce = _as_bool(config.get("onlyonce"))
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
@@ -531,6 +537,7 @@ class DelayedUpload115(_PluginBase):
                 "keep_structure": self._keep_structure,
                 "delete_after_upload": self._delete_after_upload,
                 "upload_existing": self._upload_existing,
+                "rapid_only": self._rapid_only,
                 "notify": self._notify,
                 "rich_notify": self._rich_notify,
                 "onlyonce": False,
@@ -1282,6 +1289,7 @@ class DelayedUpload115(_PluginBase):
                     "delay_minutes": self._delay_minutes,
                     "stable_seconds": self._stable_seconds,
                     "scan_interval_minutes": self._scan_interval_minutes,
+                    "rapid_only": self._rapid_only,
                 },
                 "queue": queue,
                 "failed_files": failed_files,
@@ -1332,6 +1340,7 @@ class DelayedUpload115(_PluginBase):
             ("保留子目录结构", "是" if self._keep_structure else "否"),
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
+            ("只秒传模式", "是" if self._rapid_only else "否"),
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
         ]
@@ -1382,6 +1391,7 @@ class DelayedUpload115(_PluginBase):
                 "keep_structure": True,
                 "delete_after_upload": False,
                 "upload_existing": False,
+                "rapid_only": False,
                 "notify": False,
                 "rich_notify": True,
                 "onlyonce": False,
@@ -2159,6 +2169,9 @@ class DelayedUpload115(_PluginBase):
         except Exception as err:  # pylint: disable=broad-except
             logger.debug(f"【115延迟上传】查询目标文件是否存在失败 {remote_path}: {err}")
 
+        if self._rapid_only:
+            # 只秒传模式：不实际传输文件内容，云端没有相同文件时按失败处理
+            return self._rapid_upload_only(u115, dir_item, local_path, remote_path)
         try:
             uploaded = u115.upload(dir_item, local_path, local_path.name)
         except StorageOperationUncertainError as err:
@@ -2168,6 +2181,108 @@ class DelayedUpload115(_PluginBase):
         if not uploaded:
             return "failed", "115 上传返回空结果"
         return "uploaded", remote_path.as_posix()
+
+    @staticmethod
+    def _file_sha1(local_path: Path, size: Optional[int] = None) -> str:
+        """
+        计算秒传校验所需的完整文件或前缀 SHA1 摘要。
+
+        :param local_path: 本地源文件
+        :param size: 前缀字节数；为空时读取整个文件
+        :return: 十六进制摘要文本
+        """
+        digest = hashlib.sha1()
+        with open(local_path, "rb") as handle:
+            if size:
+                digest.update(handle.read(size))
+            else:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+        return digest.hexdigest()
+
+    def _rapid_upload_only(
+        self,
+        u115: Any,
+        dir_item: Any,
+        local_path: Path,
+        remote_path: Path,
+    ) -> Tuple[str, str]:
+        """
+        只尝试 115 秒传：云端已有相同文件时直接完成，否则不实际传输。
+
+        秒传复用 115 开放接口的 upload/init（需要服务端二次抽样校验时按返回区间补齐），
+        仅当返回 status=2 时视为成功；其余情况按失败返回，交由统一重试逻辑处理。
+
+        :param u115: 115 存储客户端
+        :param dir_item: 目标目录项
+        :param local_path: 本地源文件
+        :param remote_path: 115 目标文件路径
+        :return: (状态, 说明)；秒传成功为 uploaded，云端无相同文件等为 failed
+        """
+        request_api = getattr(u115, "_request_api", None)
+        if not callable(request_api):
+            return "failed", "当前 115 存储客户端不支持只秒传"
+        try:
+            init_data: Dict[str, Any] = {
+                "file_name": local_path.name,
+                "file_size": local_path.stat().st_size,
+                "target": f"U_1_{getattr(dir_item, 'fileid', 0) or 0}",
+                "fileid": self._file_sha1(local_path),
+                "preid": self._file_sha1(local_path, 128 * 1024 * 1024),
+            }
+            init_resp = request_api("POST", "/open/upload/init", data=init_data)
+            if not isinstance(init_resp, dict) or not init_resp:
+                return "failed", "115 秒传初始化请求失败"
+            if not init_resp.get("state"):
+                reason = init_resp.get("error") or init_resp.get("message") or "未知错误"
+                return "failed", f"115 秒传初始化失败: {reason}"
+            init_result = init_resp.get("data")
+            if not isinstance(init_result, dict):
+                return "failed", "115 秒传初始化返回异常"
+
+            if init_result.get("code") in [700, 701] and init_result.get("sign_check"):
+                sign_check = str(init_result.get("sign_check") or "")
+                ranges = sign_check.split("-")
+                if len(ranges) != 2:
+                    return "failed", f"115 秒传二次认证区间无效: {sign_check}"
+                try:
+                    start, end = int(ranges[0]), int(ranges[1])
+                except ValueError:
+                    return "failed", f"115 秒传二次认证区间无效: {sign_check}"
+                with open(local_path, "rb") as handle:
+                    handle.seek(start)
+                    chunk = handle.read(max(0, end - start + 1))
+                init_data.update(
+                    {
+                        "pick_code": init_result.get("pick_code"),
+                        "sign_key": init_result.get("sign_key"),
+                        "sign_val": hashlib.sha1(chunk).hexdigest().upper(),
+                    }
+                )
+                init_resp = request_api("POST", "/open/upload/init", data=init_data)
+                if not isinstance(init_resp, dict) or not init_resp:
+                    return "failed", "115 秒传二次认证请求失败"
+                if not init_resp.get("state"):
+                    reason = (
+                        init_resp.get("error") or init_resp.get("message") or "未知错误"
+                    )
+                    return "failed", f"115 秒传二次认证失败: {reason}"
+                init_result = init_resp.get("data")
+                if not isinstance(init_result, dict):
+                    return "failed", "115 秒传二次认证返回异常"
+
+            if init_result.get("status") == 2:
+                logger.info(
+                    f"【115延迟上传】只秒传成功: {local_path.name} -> "
+                    f"{remote_path.as_posix()}"
+                )
+                return "uploaded", remote_path.as_posix()
+            return (
+                "failed",
+                f"只秒传模式：115 云端没有相同文件，未实际上传（{remote_path.as_posix()}）",
+            )
+        except Exception as err:  # pylint: disable=broad-except
+            return "failed", f"115 秒传校验异常: {err}"
 
     def _delete_local_file(
         self, local_path: Path, state: Dict[str, Any], root: Optional[str] = None

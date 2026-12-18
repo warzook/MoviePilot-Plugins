@@ -1187,10 +1187,6 @@
   gap: 10px;
 }
 
-.du-options--three {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
 .du-option {
   display: flex;
   align-items: center;
@@ -1290,9 +1286,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .du-options--three {
-    grid-template-columns: 1fr;
-  }
 }
 
 @container du (max-width: 540px) {

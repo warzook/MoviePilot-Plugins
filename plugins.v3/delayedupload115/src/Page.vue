@@ -104,6 +104,7 @@ const heroSub = computed(() => {
   const mappingCount = data.mappings?.length || 0
   if (mappingCount) parts.push(`${mappingCount} 个目录映射`)
   if (data.settings?.delay_minutes) parts.push(`延迟 ${data.settings.delay_minutes} 分钟`)
+  if (data.settings?.rapid_only) parts.push('只秒传模式')
   return parts.join(' · ') || '等待首次扫描'
 })
 
@@ -120,7 +121,12 @@ function hasPercent(item) {
 
 function uploadingDestText(item) {
   if (!item) return ''
-  if (item.phase === 'checking') return `校验后上传至 ${item.dest}`
+  const rapidOnly = Boolean(state.value?.settings?.rapid_only)
+  if (item.phase === 'checking') {
+    return rapidOnly
+      ? `只秒传：校验后尝试秒传至 ${item.dest}`
+      : `校验后上传至 ${item.dest}`
+  }
   if (item.phase === 'verifying') return `已上传至 ${item.dest}，等待 115 校验`
   return `正在上传至 ${item.dest}`
 }
