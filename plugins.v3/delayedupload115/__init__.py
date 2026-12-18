@@ -39,8 +39,6 @@ _NOTICE_MESSAGE_LIMIT = 200
 _STATE_KEY = "state"
 # 历史记录保留条数
 _HISTORY_LIMIT = 100
-# 单轮扫描最多上传的文件数，避免大文件长时间占用扫描线程
-_MAX_UPLOADS_PER_SCAN = 2
 # 上传失败后的重试间隔（秒）：第 1/2/3 次重试分别等待 10 分钟、30 分钟、1 小时
 _RETRY_DELAYS_SECONDS = (10 * 60, 30 * 60, 60 * 60)
 # 单个文件最大重试次数
@@ -351,7 +349,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.10"
+    plugin_version = "0.5.11"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -670,7 +668,7 @@ class DelayedUpload115(_PluginBase):
         """
         扫描产生上传结果变化时发送通知；无变化不发送。
 
-        :param events: 本轮扫描产生的事件列表
+        :param events: 本轮扫描产生的事件列表（同一批上传结果合并为一条通知）
         :param state: 插件状态字典
         :param now: 当前时间戳（秒）
         """
@@ -1418,8 +1416,9 @@ class DelayedUpload115(_PluginBase):
             ),
             key=lambda path: float(pending[path].get("due_at", 0)),
         )
+        # 本轮所有到期文件按到期时间顺序依次上传，整批上传结束后合并推送一条通知
         events: List[Dict[str, Any]] = []
-        for path in due_paths[:_MAX_UPLOADS_PER_SCAN]:
+        for path in due_paths:
             event = self._process_upload(path, pending[path], state, now)
             if event:
                 events.append(event)

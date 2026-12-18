@@ -1070,6 +1070,41 @@ def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
     assert not fake.uploaded
 
 
+def test_batch_due_files_uploaded_in_one_scan(plugin_factory, tmp_path):
+    """同一批到期文件在一轮扫描中依次全部上传，并合并推送一条汇总通知。"""
+    fake = FakeU115()
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
+    )
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    for index in range(5):
+        write_file(tmp_path / f"ep{index}.mkv", f"data-{index}".encode(), mtime=1000)
+
+    plugin._scan_once(2000)  # 首次发现，进入观察
+    plugin._scan_once(2100)  # 进入待上传队列，统一到期时间 2160
+    assert sent == []
+
+    plugin._scan_once(2160)  # 到期后同一轮扫描依次上传全部 5 个文件
+    assert len(fake.uploaded) == 5
+    assert len(sent) == 1
+
+    payload = sent[0]
+    assert payload["template_vars"]["uploaded"] == 5
+    content = payload["rich_content"]
+    fields = {item.label: item.value for item in content.fields}
+    assert fields["上传成功"] == "5"
+    assert fields["本轮完成"] == "5"
+    assert fields["当前待上传"] == "0"
+    titles = {block.title for block in content.blocks if block.text is not None}
+    assert titles == {f"ep{index}.mkv" for index in range(5)}
+
+    # 后续没有上传变化，不再重复推送
+    plugin._scan_once(3000)
+    assert len(sent) == 1
+
+
 def test_notification_content_groups_and_compact_details(plugin_factory):
     """富文本通知按故障优先分组，摘要 6 格对称排布，明细精简且保留必要信息。"""
     plugin, _ = plugin_factory(FakeU115())
