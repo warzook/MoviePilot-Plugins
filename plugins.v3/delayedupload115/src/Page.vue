@@ -431,6 +431,10 @@ onBeforeUnmount(() => {
               <div v-if="entry.message" class="du-file-parent du-history-msg">{{ entry.message }}</div>
               <div class="du-item-meta">
                 <span>{{ entry.time }}</span>
+                <template v-if="entry.elapsed">
+                  <span class="du-dot-sep">·</span>
+                  <span>耗时 {{ entry.elapsed }}</span>
+                </template>
               </div>
             </div>
           </div>

@@ -284,6 +284,22 @@ def _format_duration(seconds: Any) -> str:
     return f"{total // 3600} 小时 {(total % 3600) // 60} 分"
 
 
+def _format_elapsed(seconds: Any) -> str:
+    """
+    将上传耗时格式化为易读文本（不足 1 秒单独提示）。
+
+    :param seconds: 耗时秒数
+    :return: 形如 不足 1 秒 / 12 秒 / 1 分 5 秒 的文本；无效值返回空字符串
+    """
+    try:
+        value = float(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if value < 1:
+        return "不足 1 秒"
+    return _format_duration(value)
+
+
 def _format_wait(seconds: Any) -> str:
     """
     将等待秒数格式化为易读的间隔文本。
@@ -335,7 +351,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.8"
+    plugin_version = "0.5.9"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -909,6 +925,7 @@ class DelayedUpload115(_PluginBase):
                 "skipped": ("跳过", "info"),
                 "failed": ("失败", "error"),
             }.get(action, (action or "-", "neutral"))
+            elapsed = entry.get("elapsed")
             recent.append(
                 {
                     "key": f"history:{entry.get('time')}:{entry.get('path')}",
@@ -917,6 +934,7 @@ class DelayedUpload115(_PluginBase):
                     "name": Path(str(entry.get("path") or "")).name,
                     "message": str(entry.get("message") or ""),
                     "time": _format_short_time(entry.get("time")),
+                    "elapsed": "" if elapsed is None else _format_elapsed(elapsed),
                 }
             )
 
@@ -1516,7 +1534,9 @@ class DelayedUpload115(_PluginBase):
         }
         self.save_data(_STATE_KEY, state)
 
+        upload_started = time.time()
         status, message = self._upload_to_115(local_path, rel_parent, target_folder)
+        elapsed_seconds = max(0.0, time.time() - upload_started)
         state["current"] = None
 
         entry: Dict[str, Any] = {
@@ -1525,6 +1545,7 @@ class DelayedUpload115(_PluginBase):
             "name": local_path.name,
             "action": "failed",
             "message": message,
+            "elapsed": round(elapsed_seconds, 2),
         }
         event: Dict[str, Any] = {
             "action": "failed",

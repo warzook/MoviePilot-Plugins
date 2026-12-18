@@ -252,6 +252,8 @@ def test_baseline_and_delayed_upload(plugin_factory, tmp_path):
     assert str(new) in state["processed"]
     assert str(new) not in state["pending"]
     assert state["history"][-1]["action"] == "uploaded"
+    assert isinstance(state["history"][-1]["elapsed"], float)
+    assert state["history"][-1]["elapsed"] >= 0
 
 
 def test_keep_structure_and_delete_after_upload(plugin_factory, tmp_path):
@@ -485,6 +487,17 @@ def test_service_registration_and_vue_mode(plugin_factory, tmp_path):
     assert snapshot["data"]["status_label"] == "已停用"
 
 
+def test_format_elapsed_thresholds():
+    """上传耗时格式化：不足 1 秒单独提示，其余复用时长格式。"""
+    assert mod._format_elapsed(0) == "不足 1 秒"
+    assert mod._format_elapsed(0.6) == "不足 1 秒"
+    assert mod._format_elapsed(-3) == "不足 1 秒"
+    assert mod._format_elapsed("1.2") == "1 秒"
+    assert mod._format_elapsed(125) == "2 分 5 秒"
+    assert mod._format_elapsed(3700) == "1 小时 1 分"
+    assert mod._format_elapsed("bad") == ""
+
+
 def test_history_trimmed(plugin_factory, tmp_path):
     """历史记录不超过保留上限。"""
     fake = FakeU115()
@@ -581,6 +594,7 @@ def test_state_api_payload_for_page(plugin_factory, tmp_path):
                 "name": "ok.mkv",
                 "action": "uploaded",
                 "message": "/待整理/ok.mkv",
+                "elapsed": 75.4,
             },
         ],
         "last_scan": now,
@@ -636,7 +650,10 @@ def test_state_api_payload_for_page(plugin_factory, tmp_path):
     assert [item["action_label"] for item in history] == ["上传成功", "失败"]
     assert [item["action_tone"] for item in history] == ["success", "error"]
     assert history[0]["name"] == "ok.mkv"
+    assert history[0]["elapsed"] == "1 分 15 秒"
     assert history[1]["message"] == "old failure"
+    # 旧记录没有耗时字段时返回空串，由前端隐藏
+    assert history[1]["elapsed"] == ""
     assert data["history_total"] == 2
     assert data["history_limit"] == mod._HISTORY_LIMIT
 
