@@ -1,0 +1,1037 @@
+/* 115延迟上传：Web 弹窗与 MoviePilot App 三端共享的自定义界面样式
+ * 1. 只用 .du-* 类名与宿主主题变量，不覆盖 .v-* 宿主组件样式；
+ * 2. vite.config.js 中的 du-host-cascade-shield 会为每条 .du-* 规则注入 :not(#du-host-shield)，
+ *    避免宿主把插件样式表排到前面后被全局 reset（如 [type=button] { color: inherit }）覆盖；
+ * 3. 颜色适配宿主亮/暗主题，App 端透明背景可直接透出原生动态背景。
+ */
+
+.du-shell {
+  --du-accent: #2fa97c;
+  --du-accent-ink: #ffffff;
+  --du-accent-soft: rgba(47, 169, 124, 0.13);
+  --du-card: rgba(255, 255, 255, 0.92);
+  --du-tile: rgba(15, 23, 42, 0.038);
+  --du-border: rgba(15, 23, 42, 0.09);
+  --du-border-strong: rgba(15, 23, 42, 0.15);
+  --du-ink: rgb(var(--v-theme-on-surface, 15, 23, 42));
+  --du-ink-2: rgba(var(--v-theme-on-surface, 15, 23, 42), 0.7);
+  --du-ink-3: rgba(var(--v-theme-on-surface, 15, 23, 42), 0.46);
+  --du-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+  --du-sticky-bg: rgba(255, 255, 255, 0.92);
+  --du-radius: 16px;
+
+  container: du / inline-size;
+  padding: 18px 20px calc(22px + max(env(safe-area-inset-bottom, 0px), var(--mp-safe-bottom, 0px)));
+  color: var(--du-ink);
+  font-size: 14px;
+  line-height: 1.5;
+  background: transparent;
+  overflow-wrap: break-word;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.du-shell.du-app {
+  padding-top: max(14px, var(--mp-safe-top, 0px));
+}
+
+.du-shell.du-dark {
+  --du-accent: #58dda3;
+  --du-accent-ink: #05281a;
+  --du-accent-soft: rgba(88, 221, 163, 0.15);
+  --du-card: rgba(255, 255, 255, 0.05);
+  --du-tile: rgba(255, 255, 255, 0.055);
+  --du-border: rgba(255, 255, 255, 0.1);
+  --du-border-strong: rgba(255, 255, 255, 0.17);
+  --du-ink: #eef2f7;
+  --du-ink-2: rgba(238, 242, 247, 0.72);
+  --du-ink-3: rgba(238, 242, 247, 0.48);
+  --du-shadow: none;
+  --du-sticky-bg: rgba(24, 28, 34, 0.92);
+}
+
+.du-shell.du-dark .du-dot--success,
+.du-shell.du-dark .du-metric--success {
+  --du-tone: #4ade80;
+  --du-tone-soft: rgba(74, 222, 128, 0.16);
+}
+
+.du-shell.du-dark .du-dot--info,
+.du-shell.du-dark .du-metric--info {
+  --du-tone: #60a5fa;
+  --du-tone-soft: rgba(96, 165, 250, 0.16);
+}
+
+.du-shell.du-dark .du-dot--warning,
+.du-shell.du-dark .du-metric--warning {
+  --du-tone: #fbbf24;
+  --du-tone-soft: rgba(251, 191, 36, 0.16);
+}
+
+.du-shell.du-dark .du-metric--error {
+  --du-tone: #f87171;
+  --du-tone-soft: rgba(248, 113, 113, 0.16);
+}
+
+.du-shell.du-dark .du-chip--success {
+  color: #6ee7a0;
+  background: rgba(74, 222, 128, 0.14);
+  border-color: rgba(74, 222, 128, 0.26);
+}
+
+.du-shell.du-dark .du-chip--info {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.14);
+  border-color: rgba(96, 165, 250, 0.26);
+}
+
+.du-shell.du-dark .du-chip--warning {
+  color: #fcd34d;
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.28);
+}
+
+.du-shell.du-dark .du-chip--error {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.14);
+  border-color: rgba(248, 113, 113, 0.28);
+}
+
+.du-shell.du-dark .du-banner--error {
+  color: #fca5a5;
+  background: rgba(248, 113, 113, 0.1);
+  border-color: rgba(248, 113, 113, 0.24);
+}
+
+.du-shell.du-dark .du-banner--warning {
+  color: #fcd34d;
+  background: rgba(251, 191, 36, 0.1);
+  border-color: rgba(251, 191, 36, 0.24);
+}
+
+.du-shell.du-dark .du-banner--info {
+  color: #93c5fd;
+  background: rgba(96, 165, 250, 0.1);
+  border-color: rgba(96, 165, 250, 0.22);
+}
+
+.du-shell *,
+.du-shell *::before,
+.du-shell *::after {
+  box-sizing: border-box;
+}
+
+/* 顶部栏 */
+.du-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--du-border);
+}
+
+.du-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.du-brand-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--du-accent);
+  background: var(--du-accent-soft);
+}
+
+.du-brand-text {
+  min-width: 0;
+}
+
+.du-brand-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.du-brand-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--du-ink-3);
+}
+
+.du-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* 按钮 */
+.du-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--du-ink);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease,
+    transform 0.12s ease,
+    opacity 0.18s ease;
+}
+
+.du-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.du-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.du-btn--line {
+  border-color: var(--du-border-strong);
+  background: var(--du-card);
+}
+
+.du-btn--line:hover:not(:disabled) {
+  background: var(--du-tile);
+}
+
+.du-btn--primary {
+  background: var(--du-accent);
+  border-color: transparent;
+  color: var(--du-accent-ink);
+  box-shadow: 0 6px 16px rgba(47, 169, 124, 0.22);
+}
+
+.du-btn--primary:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+
+.du-dark .du-btn--primary {
+  box-shadow: none;
+}
+
+.du-btn--icon {
+  width: 36px;
+  padding: 0;
+}
+
+.du-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* 提示条 */
+.du-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.du-banner-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.du-banner--error {
+  color: rgb(var(--v-theme-error, 185, 28, 28));
+  background: rgba(var(--v-theme-error, 220, 38, 38), 0.09);
+  border-color: rgba(var(--v-theme-error, 220, 38, 38), 0.2);
+}
+
+.du-banner--warning {
+  color: rgb(var(--v-theme-warning, 180, 83, 9));
+  background: rgba(var(--v-theme-warning, 217, 119, 6), 0.1);
+  border-color: rgba(var(--v-theme-warning, 217, 119, 6), 0.22);
+}
+
+.du-banner--info {
+  color: rgb(var(--v-theme-info, 29, 78, 216));
+  background: rgba(var(--v-theme-info, 37, 99, 235), 0.08);
+  border-color: rgba(var(--v-theme-info, 37, 99, 235), 0.18);
+}
+
+/* 加载状态 */
+.du-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 44px 16px;
+  color: var(--du-ink-3);
+  font-size: 13px;
+}
+
+.du-spinner {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--du-border-strong);
+  border-top-color: var(--du-accent);
+  animation: du-spin 0.8s linear infinite;
+}
+
+.du-spin {
+  animation: du-spin 0.9s linear infinite;
+}
+
+@keyframes du-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* 卡片 */
+.du-card {
+  background: var(--du-card);
+  border: 1px solid var(--du-border);
+  border-radius: var(--du-radius);
+  box-shadow: var(--du-shadow);
+}
+
+/* 状态概览 */
+.du-hero {
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.du-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 15px;
+}
+
+.du-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.du-status-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--du-tone, var(--du-ink-3));
+  box-shadow: 0 0 0 4px var(--du-tone-soft, var(--du-tile));
+}
+
+.du-dot--success {
+  --du-tone: rgb(var(--v-theme-success, 22, 163, 74));
+  --du-tone-soft: rgba(var(--v-theme-success, 22, 163, 74), 0.16);
+}
+
+.du-dot--info {
+  --du-tone: rgb(var(--v-theme-info, 37, 99, 235));
+  --du-tone-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.16);
+}
+
+.du-dot--warning {
+  --du-tone: rgb(var(--v-theme-warning, 217, 119, 6));
+  --du-tone-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.16);
+}
+
+.du-dot--neutral {
+  --du-tone: var(--du-ink-3);
+  --du-tone-soft: var(--du-tile);
+}
+
+.du-status-text {
+  min-width: 0;
+}
+
+.du-status-title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.du-status-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+}
+
+/* 指标网格 */
+.du-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.du-metric {
+  --du-tone: var(--du-ink-2);
+  --du-tone-soft: var(--du-tile);
+  min-width: 0;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--du-border);
+  background: var(--du-tile);
+}
+
+.du-metric--success {
+  --du-tone: rgb(var(--v-theme-success, 22, 163, 74));
+  --du-tone-soft: rgba(var(--v-theme-success, 22, 163, 74), 0.13);
+}
+
+.du-metric--info {
+  --du-tone: rgb(var(--v-theme-info, 37, 99, 235));
+  --du-tone-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.13);
+}
+
+.du-metric--warning {
+  --du-tone: rgb(var(--v-theme-warning, 217, 119, 6));
+  --du-tone-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.14);
+}
+
+.du-metric--error {
+  --du-tone: rgb(var(--v-theme-error, 220, 38, 38));
+  --du-tone-soft: rgba(var(--v-theme-error, 220, 38, 38), 0.12);
+}
+
+.du-metric-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.du-metric-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--du-tone);
+  background: var(--du-tone-soft);
+}
+
+.du-metric-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--du-ink-2);
+  white-space: nowrap;
+}
+
+.du-metric-value {
+  margin-top: 10px;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--du-tone);
+  font-variant-numeric: tabular-nums;
+}
+
+.du-metric-note {
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--du-ink-3);
+}
+
+/* 正在上传 */
+.du-uploading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border-left: 3px solid var(--du-accent);
+}
+
+.du-uploading-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.du-uploading-time {
+  font-size: 11.5px;
+  color: var(--du-ink-3);
+  white-space: nowrap;
+}
+
+.du-uploading-name {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.du-uploading-dest {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.du-progress {
+  position: relative;
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: var(--du-tile);
+  overflow: hidden;
+}
+
+.du-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 38%;
+  border-radius: inherit;
+  background: var(--du-accent);
+  animation: du-sweep 1.4s ease-in-out infinite;
+}
+
+@keyframes du-sweep {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(270%);
+  }
+}
+
+/* 标签页 */
+.du-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  margin-bottom: 12px;
+  border-radius: 14px;
+  background: var(--du-tile);
+  border: 1px solid var(--du-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.du-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.du-tab {
+  flex: 1 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--du-ink-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.du-tab--active {
+  background: var(--du-card);
+  color: var(--du-ink);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+}
+
+.du-dark .du-tab--active {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: none;
+}
+
+.du-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--du-tile);
+  color: var(--du-ink-3);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.du-tab--active .du-tab-count {
+  background: var(--du-accent-soft);
+  color: var(--du-accent);
+}
+
+/* 列表卡片 */
+.du-card-list {
+  overflow: hidden;
+}
+
+.du-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--du-border);
+}
+
+.du-item:last-child {
+  border-bottom: 0;
+}
+
+.du-item-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.du-item-title {
+  min-width: 0;
+  flex: 1;
+}
+
+.du-file-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.du-file-parent {
+  margin-top: 1px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+  overflow-wrap: anywhere;
+}
+
+.du-file-note {
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: rgb(var(--v-theme-error, 185, 28, 28));
+  overflow-wrap: anywhere;
+}
+
+.du-history-msg {
+  margin-top: 0;
+}
+
+.du-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+}
+
+.du-dot-sep {
+  opacity: 0.55;
+}
+
+/* 语义胶囊 */
+.du-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex: none;
+}
+
+.du-chip--success {
+  color: rgb(var(--v-theme-success, 21, 128, 61));
+  background: rgba(var(--v-theme-success, 22, 163, 74), 0.12);
+  border-color: rgba(var(--v-theme-success, 22, 163, 74), 0.22);
+}
+
+.du-chip--info {
+  color: rgb(var(--v-theme-info, 29, 78, 216));
+  background: rgba(var(--v-theme-info, 37, 99, 235), 0.11);
+  border-color: rgba(var(--v-theme-info, 37, 99, 235), 0.2);
+}
+
+.du-chip--warning {
+  color: rgb(var(--v-theme-warning, 180, 83, 9));
+  background: rgba(var(--v-theme-warning, 217, 119, 6), 0.13);
+  border-color: rgba(var(--v-theme-warning, 217, 119, 6), 0.24);
+}
+
+.du-chip--error {
+  color: rgb(var(--v-theme-error, 185, 28, 28));
+  background: rgba(var(--v-theme-error, 220, 38, 38), 0.11);
+  border-color: rgba(var(--v-theme-error, 220, 38, 38), 0.22);
+}
+
+.du-chip--neutral {
+  color: var(--du-ink-2);
+  background: var(--du-tile);
+  border-color: var(--du-border);
+}
+
+/* 空状态 */
+.du-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 38px 18px;
+  border: 1px dashed var(--du-border-strong);
+  border-radius: 14px;
+  background: var(--du-tile);
+}
+
+.du-empty-icon {
+  width: 46px;
+  height: 46px;
+  margin-bottom: 10px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: var(--du-ink-3);
+  background: var(--du-card);
+  border: 1px solid var(--du-border);
+}
+
+.du-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--du-ink-2);
+}
+
+.du-empty-hint {
+  max-width: 300px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--du-ink-3);
+}
+
+/* 处理建议 */
+.du-advice {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  margin-top: 10px;
+  background: var(--du-tile);
+}
+
+.du-advice-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: rgb(var(--v-theme-info, 37, 99, 235));
+  background: rgba(var(--v-theme-info, 37, 99, 235), 0.12);
+}
+
+.du-advice-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.du-advice-text {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--du-ink-2);
+}
+
+.du-panel-meta {
+  margin: 2px 4px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+}
+
+.du-tab-panel > .du-panel-meta:last-child {
+  margin: 10px 4px 0;
+}
+
+/* 配置键值列表 */
+.du-kv {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--du-border);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.du-kv:last-child {
+  border-bottom: 0;
+}
+
+.du-kv-label {
+  flex: none;
+  color: var(--du-ink-3);
+}
+
+.du-kv-value {
+  min-width: 0;
+  text-align: right;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* 配置表单 */
+.du-config {
+  padding-bottom: 0;
+}
+
+.du-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.du-form-card {
+  padding: 16px;
+}
+
+.du-section-head {
+  margin-bottom: 12px;
+}
+
+.du-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.du-section-desc {
+  margin: 3px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--du-ink-3);
+}
+
+.du-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.du-options--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.du-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--du-border);
+  border-radius: 12px;
+  background: var(--du-tile);
+}
+
+.du-option-text {
+  min-width: 0;
+}
+
+.du-option-label {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.du-option-hint {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--du-ink-3);
+}
+
+.du-option > .v-input {
+  flex: none;
+}
+
+.du-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.du-field-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.du-field-hint {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--du-ink-3);
+}
+
+.du-field-hint--warn {
+  color: rgb(var(--v-theme-warning, 180, 83, 9));
+}
+
+.du-note-card {
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--du-border);
+  background: var(--du-tile);
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--du-ink-2);
+}
+
+/* 吸底保存栏 */
+.du-sticky-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 -20px;
+  padding: 12px 20px calc(12px + max(env(safe-area-inset-bottom, 0px), var(--mp-safe-bottom, 0px)));
+  background: var(--du-sticky-bg);
+  border-top: 1px solid var(--du-border);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.du-footer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 窄容器自适应 */
+@container du (max-width: 640px) {
+  .du-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .du-options--three {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container du (max-width: 540px) {
+  .du-options,
+  .du-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .du-brand-sub {
+    font-size: 11px;
+  }
+
+  .du-topbar-actions .du-btn {
+    height: 34px;
+    padding: 0 11px;
+    font-size: 12.5px;
+  }
+
+  .du-topbar-actions .du-btn--icon {
+    width: 34px;
+    padding: 0;
+  }
+
+  .du-hero {
+    padding: 14px;
+  }
+
+  .du-metric {
+    padding: 11px;
+  }
+
+  .du-metric-value {
+    font-size: 22px;
+  }
+
+  .du-tab {
+    flex: 1 1 0;
+    gap: 4px;
+    padding: 0 8px;
+    font-size: 12.5px;
+  }
+
+  .du-tab-icon {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .du-shell *,
+  .du-shell *::before,
+  .du-shell *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

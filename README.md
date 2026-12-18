@@ -31,8 +31,22 @@ MoviePilot V3 插件集合（自用）。
 
 ### 客户端兼容
 
-插件详情页与配置表单只使用标准 Vuetify 语义组件（`VChip`、`VAlert`、`VTable`、`VList`、`VCard` 等），
-网页端与 MoviePilot 官方 App（iOS / Android / HarmonyOS）的原生渲染器都能正常显示。
+从 v0.5.0 起插件使用 **Vue 模块联邦前端**（`render_mode = "vue"`，产物位于 `dist/assets`）：
+配置页与详情页是插件自带的 Vue 组件（`src/Config.vue`、`src/Page.vue`），
+网页端与 MoviePilot 官方 App（iOS / Android / HarmonyOS）的 `plugin-shell` 共用同一套自定义界面与样式，
+不再受两端原生 JSON 渲染器组件白名单限制。样式仅使用 `.du-*` 类名与宿主主题变量，
+并在构建时通过 PostCSS 提升选择器特异度，避免被宿主全局样式覆盖；自动跟随宿主亮/暗主题。
+
+前端源码位于 `plugins.v3/delayedupload115/src/`，修改后需重新构建并提交 `dist/assets` 产物：
+
+```bash
+cd plugins.v3/delayedupload115
+npm install
+npm run build
+```
+
+后端为前端提供两个插件 API：`GET /state`（运行状态、队列、失败、历史与配置摘要）与
+`POST /scan_now`（立即触发一轮扫描）。
 
 ### 配置项
 
@@ -73,10 +87,11 @@ MoviePilot V3 插件集合（自用）。
 
 ### 依赖与注意事项
 
-- 需要 **MoviePilot v3.3.6 及以上**（依赖新版插件通知 SDK `app.sdk.notification`）。
+- 需要 **MoviePilot v3.3.6 及以上**（依赖新版插件通知 SDK `app.sdk.notification` 与 Vue 联邦插件运行时）。
+- 前端构建产物 `plugins.v3/delayedupload115/dist/assets/remoteEntry.js` 已随仓库提交，无需在 MoviePilot 容器内安装 Node.js。
 - 依赖 MoviePilot 系统设置里已配置并扫码登录的 **115 存储**（插件不单独保存 Cookie/Token）。
 - 上传逻辑复用 MoviePilot 的 `U115Pan.upload`：能秒传则秒传，否则走 OSS 上传。
   延迟只是提高秒传概率，不保证一定秒传。
 - 扫描只处理普通文件；隐藏文件/目录、`.part`、`.!qB` 等下载临时后缀会被忽略。
 - 上传是同步的，超大文件会占用扫描线程较长时间（每轮最多处理 2 个到期文件）。
-- 页面展示运行状态、待上传/观察中队列、失败文件与最近上传记录。
+- 详情页展示状态概览、待上传/观察中队列、失败文件、最近上传记录与当前配置，并支持手动刷新和「立即扫描」。

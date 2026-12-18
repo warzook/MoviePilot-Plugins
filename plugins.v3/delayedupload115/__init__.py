@@ -324,51 +324,6 @@ def _same_local_day(timestamp: Any, now: float) -> bool:
     )
 
 
-_HAIRLINE = "rgba(var(--v-border-color), var(--v-border-opacity))"
-_MUTED_BG = "rgba(var(--v-theme-on-surface), 0.05)"
-_MUTED_TEXT = "rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity))"
-_TH_STYLE = (
-    f"font-size:11px;font-weight:400;text-align:left;white-space:nowrap;"
-    f"color:{_MUTED_TEXT};padding:0 12px 8px 0;"
-    f"border-bottom:0.5px solid {_HAIRLINE};background:transparent;"
-)
-_TD_STYLE = (
-    f"font-size:12px;padding:10px 12px 10px 0;"
-    f"border-bottom:0.5px solid {_HAIRLINE};vertical-align:top;"
-)
-
-
-def _form_section_title(title: str, first: bool = False) -> dict:
-    """
-    构造配置表单的分组标题行（细分隔线 + 留白）。
-
-    :param title: 分组标题文本
-    :param first: 是否为第一个分组（避免多余的上边距）
-    :return: Vuetify 组件字典
-    """
-    margin = "0" if first else "20px"
-    return {
-        "component": "VRow",
-        "props": {"style": f"margin-top:{margin};margin-bottom:4px;"},
-        "content": [
-            {
-                "component": "VCol",
-                "props": {
-                    "cols": 12,
-                    "style": f"padding:0 0 8px;border-bottom:0.5px solid {_HAIRLINE};",
-                },
-                "content": [
-                    {
-                        "component": "VLabel",
-                        "props": {"class": "text-subtitle-2 font-weight-medium"},
-                        "text": title,
-                    }
-                ],
-            }
-        ],
-    }
-
-
 class DelayedUpload115(_PluginBase):
     """
     监控本地文件夹并将新增文件延迟上传到 115 指定文件夹。
@@ -380,7 +335,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.4.0"
+    plugin_version = "0.5.0"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -739,11 +694,280 @@ class DelayedUpload115(_PluginBase):
 
     def get_api(self) -> List[Dict[str, Any]]:
         """
-        返回插件 API 列表（本插件无额外 API）。
+        返回前端详情页与操作按钮使用的插件 API。
 
-        :return: 空列表
+        :return: API 路由声明列表
         """
-        return []
+        return [
+            {
+                "path": "/state",
+                "endpoint": self.api_state,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取延迟上传运行状态",
+            },
+            {
+                "path": "/scan_now",
+                "endpoint": self.api_scan_now,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "立即执行一轮扫描",
+            },
+        ]
+
+    def api_state(self) -> Dict[str, Any]:
+        """
+        返回前端详情页所需的运行状态快照（文本已在后端格式化）。
+
+        :return: 统一响应结构
+        """
+        raw = self.get_data(_STATE_KEY)
+        state = raw if isinstance(raw, dict) else {}
+        now = time.time()
+        watching = state.get("watching") if isinstance(state.get("watching"), dict) else {}
+        pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
+        failed = state.get("failed") if isinstance(state.get("failed"), dict) else {}
+        history = state.get("history") if isinstance(state.get("history"), list) else []
+        current = state.get("current") if isinstance(state.get("current"), dict) else None
+
+        if not self._enabled:
+            status_key, status_label, status_tone = "disabled", "已停用", "neutral"
+        elif state.get("last_error"):
+            status_key, status_label, status_tone = "warning", "最近异常", "warning"
+        elif state.get("baseline_done") is not True:
+            status_key, status_label, status_tone = "waiting", "等待首次扫描", "info"
+        else:
+            status_key, status_label, status_tone = "monitoring", "监控中", "success"
+
+        pending_note = "暂无等待任务"
+        if pending:
+            due_values = [
+                float(item.get("due_at", 0))
+                for item in pending.values()
+                if isinstance(item, dict)
+            ]
+            earliest = (min(due_values) if due_values else 0) - now
+            if earliest <= 0:
+                pending_note = "已到期，等待下一轮扫描"
+            else:
+                pending_note = f"最早约 {max(1, int((earliest + 59) // 60))} 分钟后"
+
+        today_uploaded = sum(
+            1
+            for entry in history
+            if isinstance(entry, dict)
+            and entry.get("action") == "uploaded"
+            and _same_local_day(entry.get("time"), now)
+        )
+
+        queue: List[Dict[str, Any]] = []
+        for path, item in sorted(
+            pending.items(),
+            key=lambda pair: float((pair[1] or {}).get("due_at", 0))
+            if isinstance(pair[1], dict)
+            else 0,
+        ):
+            if not isinstance(item, dict):
+                continue
+            remaining = float(item.get("due_at", 0)) - now
+            attempts = int(item.get("attempts") or 0)
+            error_text = str(item.get("last_error") or "")
+            note = ""
+            if attempts > 0:
+                due_text = (
+                    f"约 {_format_wait(remaining)}后重试"
+                    if remaining > 0
+                    else "等待下一轮扫描重试"
+                )
+                item_status_label, item_status_tone = "重试中", "warning"
+                if error_text:
+                    note = f"上次失败：{error_text}"
+            elif remaining > 0:
+                minutes = max(1, int((remaining + 59) // 60))
+                due_text = f"约 {minutes} 分钟后上传"
+                item_status_label, item_status_tone = "延迟等待", "info"
+            else:
+                due_text = "等待下一轮扫描"
+                item_status_label, item_status_tone = "已到期", "success"
+            queue.append(
+                {
+                    "key": f"pending:{path}",
+                    "name": Path(path).name,
+                    "parent": self._display_parent(
+                        Path(path), item.get("root"), item.get("rel_parent")
+                    ),
+                    "size": _format_size(item.get("size")),
+                    "due": due_text,
+                    "retry": f"{attempts}/{_MAX_RETRIES}" if attempts else "—",
+                    "status_label": item_status_label,
+                    "status_tone": item_status_tone,
+                    "note": note,
+                }
+            )
+        for path, watch in sorted(
+            watching.items(),
+            key=lambda pair: float((pair[1] or {}).get("first_seen", 0))
+            if isinstance(pair[1], dict)
+            else 0,
+        ):
+            if not isinstance(watch, dict):
+                continue
+            queue.append(
+                {
+                    "key": f"watch:{path}",
+                    "name": Path(path).name,
+                    "parent": self._display_parent(Path(path), watch.get("root")),
+                    "size": _format_size(watch.get("size")),
+                    "due": f"稳定后延迟 {self._delay_minutes} 分钟",
+                    "retry": "—",
+                    "status_label": "等待稳定",
+                    "status_tone": "neutral",
+                    "note": "",
+                }
+            )
+
+        failed_files: List[Dict[str, Any]] = []
+        failed_pairs = [
+            (path, item)
+            for path, item in failed.items()
+            if isinstance(item, dict)
+        ]
+        failed_pairs.sort(key=lambda pair: float(pair[1].get("time", 0)), reverse=True)
+        for path, item in failed_pairs[:50]:
+            failed_files.append(
+                {
+                    "key": f"failed:{path}",
+                    "name": Path(path).name,
+                    "parent": self._display_parent(Path(path), item.get("root")),
+                    "time": _format_time(item.get("time")),
+                    "message": str(item.get("message") or ""),
+                }
+            )
+
+        recent: List[Dict[str, Any]] = []
+        for entry in list(reversed(history))[:20]:
+            if not isinstance(entry, dict):
+                continue
+            action = str(entry.get("action") or "")
+            action_label, action_tone = {
+                "uploaded": ("上传成功", "success"),
+                "skipped": ("跳过", "info"),
+                "failed": ("失败", "error"),
+            }.get(action, (action or "-", "neutral"))
+            recent.append(
+                {
+                    "key": f"history:{entry.get('time')}:{entry.get('path')}",
+                    "action_label": action_label,
+                    "action_tone": action_tone,
+                    "name": Path(str(entry.get("path") or "")).name,
+                    "message": str(entry.get("message") or ""),
+                    "time": _format_short_time(entry.get("time")),
+                }
+            )
+
+        current_info = None
+        if current and current.get("path"):
+            started = float(current.get("started") or now)
+            current_path = Path(str(current.get("path")))
+            cur_root = current.get("root")
+            cur_rel = current.get("rel_parent")
+            if cur_rel is None:
+                cur_rel = self._relative_parent(current_path, cur_root)
+            cur_target = current.get("target")
+            if not cur_target:
+                cur_mapping = self._mapping_for_root(cur_root) or self._mapping_for_path(
+                    current_path
+                )
+                cur_target = cur_mapping["target"] if cur_mapping else "/"
+            dest_folder = PurePosixPath(cur_target)
+            if self._keep_structure and cur_rel:
+                dest_folder = dest_folder / cur_rel
+            current_info = {
+                "name": current_path.name,
+                "dest": (dest_folder / current_path.name).as_posix(),
+                "elapsed": _format_duration(now - started),
+            }
+
+        return {
+            "success": True,
+            "message": "",
+            "data": {
+                "plugin_version": self.plugin_version,
+                "enabled": self._enabled,
+                "status": status_key,
+                "status_label": status_label,
+                "status_tone": status_tone,
+                "last_scan_text": _format_time(state.get("last_scan")),
+                "last_scan_ts": state.get("last_scan") or 0,
+                "last_error": str(state.get("last_error") or ""),
+                "baseline_done": state.get("baseline_done") is True,
+                "mappings": list(self._mappings),
+                "metrics": {
+                    "today_uploaded": today_uploaded,
+                    "pending": len(pending),
+                    "pending_note": pending_note,
+                    "watching": len(watching),
+                    "failed": len(failed),
+                },
+                "current": current_info,
+                "settings": {
+                    "delay_minutes": self._delay_minutes,
+                    "stable_seconds": self._stable_seconds,
+                    "scan_interval_minutes": self._scan_interval_minutes,
+                },
+                "queue": queue,
+                "failed_files": failed_files,
+                "history": recent,
+                "history_total": len(history),
+                "history_limit": _HISTORY_LIMIT,
+                "config_rows": self._config_rows(),
+            },
+        }
+
+    def api_scan_now(self) -> Dict[str, Any]:
+        """
+        手动触发一轮立即扫描（后台线程执行，避免阻塞接口）。
+
+        :return: 统一响应结构
+        """
+        if self._scan_lock is None or self._state is None:
+            return {"success": False, "message": "插件尚未初始化", "data": None}
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用，请先在设置中启用", "data": None}
+        if not self._mappings:
+            return {"success": False, "message": "尚未配置目录映射", "data": None}
+        timer = threading.Timer(0.1, self._run_once_scan)
+        timer.daemon = True
+        timer.start()
+        return {"success": True, "message": "已触发立即扫描", "data": {"scheduled": True}}
+
+    def _config_rows(self) -> List[Dict[str, str]]:
+        """
+        生成当前生效配置的展示行（配置页折叠区）。
+
+        :return: 配置项列表
+        """
+        if len(self._mappings) == 1:
+            rows: List[Tuple[str, str]] = [
+                ("监控目录", self._mappings[0]["local"]),
+                ("115 目标文件夹", self._mappings[0]["target"]),
+            ]
+        else:
+            rows = [
+                (f"目录映射 {index}", f"{mapping['local']} → {mapping['target']}")
+                for index, mapping in enumerate(self._mappings, 1)
+            ]
+        rows += [
+            ("延迟上传", f"{self._delay_minutes} 分钟"),
+            ("稳定等待", f"{self._stable_seconds} 秒"),
+            ("扫描间隔", f"{self._scan_interval_minutes} 分钟"),
+            ("保留子目录结构", "是" if self._keep_structure else "否"),
+            ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
+            ("同时上传已有文件", "是" if self._upload_existing else "否"),
+            ("发送通知", "是" if self._notify else "否"),
+            ("富文本通知", "是" if self._rich_notify else "否"),
+        ]
+        return [{"label": label, "value": str(value)} for label, value in rows]
 
     def stop_service(self) -> None:
         """
@@ -752,261 +976,24 @@ class DelayedUpload115(_PluginBase):
         self._enabled = False
         self._state = None
 
+    @staticmethod
+    def get_render_mode() -> Tuple[str, str]:
+        """
+        声明使用 Vue 联邦前端，构建产物位于插件目录 dist/assets。
+
+        :return: (渲染模式, 构建产物相对路径)
+        """
+        return "vue", "dist/assets"
+
     def get_form(self) -> Tuple[Optional[List[dict]], Dict[str, Any]]:
         """
-        返回插件配置表单与默认配置。
+        Vue 渲染模式下不再下发 Vuetify 表单结构，仅返回配置默认值；
+        宿主会合并已保存配置后，作为 initial-config 注入前端 Config 组件。
 
-        :return: Vuetify 表单结构、默认配置字典
+        :return: (None, 默认配置字典)
         """
         return (
-            [
-                {
-                    "component": "VForm",
-                    "content": [
-                        _form_section_title("运行控制", first=True),
-                        {
-                            "component": "VRow",
-                            "content": [
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 3},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "enabled",
-                                                "label": "启用插件",
-                                                "hint": "关闭后停止后台扫描",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 3},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "onlyonce",
-                                                "label": "立即扫描一次",
-                                                "hint": "保存后立即执行一轮扫描，随后自动关闭",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 3},
-                                    "content": [
-                                        {
-                                            "component": "VTextField",
-                                            "props": {
-                                                "model": "scan_interval_minutes",
-                                                "label": "扫描间隔",
-                                                "suffix": "分钟",
-                                                "placeholder": "1",
-                                                "type": "number",
-                                                "min": _MIN_SCAN_MINUTES,
-                                                "max": _MAX_SCAN_MINUTES,
-                                                "step": 1,
-                                                "hint": f"范围 {_MIN_SCAN_MINUTES}~{_MAX_SCAN_MINUTES}",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 3},
-                                    "content": [
-                                        {
-                                            "component": "VTextField",
-                                            "props": {
-                                                "model": "stable_seconds",
-                                                "label": "稳定等待",
-                                                "suffix": "秒",
-                                                "placeholder": "30",
-                                                "type": "number",
-                                                "min": _MIN_STABLE_SECONDS,
-                                                "max": _MAX_STABLE_SECONDS,
-                                                "step": 1,
-                                                "hint": f"范围 {_MIN_STABLE_SECONDS}~{_MAX_STABLE_SECONDS}，期间无变化才算稳定",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                            ],
-                        },
-                        _form_section_title("上传设置"),
-                        {
-                            "component": "VRow",
-                            "content": [
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12},
-                                    "content": [
-                                        {
-                                            "component": "VTextarea",
-                                            "props": {
-                                                "model": "monitor_mappings",
-                                                "label": "目录映射（每行一条）",
-                                                "placeholder": (
-                                                    "/downloads/待上传115 => /待整理\n"
-                                                    "/downloads/待上传115-剧集 => /待整理/剧集"
-                                                ),
-                                                "rows": 4,
-                                                "hint": (
-                                                    "格式：本地监控目录 => 115 目标文件夹；"
-                                                    "本地路径为容器内绝对路径，"
-                                                    "115 路径不存在会自动创建，/ 表示根目录"
-                                                ),
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VTextField",
-                                            "props": {
-                                                "model": "delay_minutes",
-                                                "label": "延迟上传",
-                                                "suffix": "分钟",
-                                                "placeholder": "30",
-                                                "type": "number",
-                                                "min": _MIN_DELAY_MINUTES,
-                                                "max": _MAX_DELAY_MINUTES,
-                                                "step": 1,
-                                                "hint": f"范围 {_MIN_DELAY_MINUTES}~{_MAX_DELAY_MINUTES}，文件稳定后等待多久再上传",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                            ],
-                        },
-                        _form_section_title("行为选项"),
-                        {
-                            "component": "VRow",
-                            "content": [
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "keep_structure",
-                                                "label": "保留子目录结构",
-                                                "hint": "按相对子目录在 115 建立对应目录",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "delete_after_upload",
-                                                "label": "上传成功后删除源文件",
-                                                "hint": "同时清理空的子目录（不删监控根目录）",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "upload_existing",
-                                                "label": "同时上传已有文件",
-                                                "hint": "关闭时只处理启用后新增或变化的文件",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                            ],
-                        },
-                        _form_section_title("通知"),
-                        {
-                            "component": "VRow",
-                            "content": [
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "notify",
-                                                "label": "发送通知",
-                                                "hint": "仅扫描产生上传成功、跳过或失败等变化时推送",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12, "md": 4},
-                                    "content": [
-                                        {
-                                            "component": "VSwitch",
-                                            "props": {
-                                                "model": "rich_notify",
-                                                "label": "富文本通知",
-                                                "hint": "支持的渠道按富文本排版，可在通知模板中自定义样式",
-                                                "persistentHint": True,
-                                            },
-                                        }
-                                    ],
-                                },
-                            ],
-                        },
-                        {
-                            "component": "VRow",
-                            "content": [
-                                {
-                                    "component": "VCol",
-                                    "props": {"cols": 12},
-                                    "content": [
-                                        {
-                                            "component": "div",
-                                            "props": {
-                                                "class": "text-caption text-medium-emphasis",
-                                                "style": "line-height:1.6;",
-                                            },
-                                            "text": (
-                                                "工作方式：按「目录映射」逐行监控本地目录，文件稳定后延迟指定时间，"
-                                                "上传到该目录对应的 115 目标文件夹（保留子目录结构时拼接相对子目录，"
-                                                "同名跳过）。依赖系统设置中已登录的 115 存储；"
-                                                "失败自动重试 3 次，超过上限的文件会在插件页列出，替换文件后可重新触发。"
-                                                "开启通知后，仅在上传成功、跳过或失败等产生变化时推送汇总。"
-                                            ),
-                                        }
-                                    ],
-                                }
-                            ],
-                        },
-                    ],
-                }
-            ],
+            None,
             {
                 "enabled": False,
                 "monitor_mappings": _format_mappings(self._mappings),
@@ -1024,871 +1011,11 @@ class DelayedUpload115(_PluginBase):
 
     def get_page(self) -> Optional[List[dict]]:
         """
-        返回插件详情页：使用 Web 与 App 原生渲染器都能识别的语义组件
-        （VChip / VAlert / VTable / VList / VCard / VExpansionPanels），
-        不再依赖自定义 CSS、CSS 变量与原始 HTML 表格。
+        Vue 渲染模式下数据页由前端 Page 组件实现，不再下发 Vuetify 页面结构。
 
-        :return: Vuetify 页面结构
+        :return: None
         """
-        if not self._enabled:
-            return [self._alert("插件未启用，请先在配置中启用。", "warning", margin=False)]
-        if not self._mappings:
-            return [
-                self._alert(
-                    "尚未配置目录映射，请填写「本地目录 => 115 目标文件夹」并保存。",
-                    "warning",
-                    margin=False,
-                )
-            ]
-
-        state = self.get_data(_STATE_KEY)
-        if not isinstance(state, dict):
-            state = {}
-        now = time.time()
-        watching = state.get("watching") or {}
-        pending = state.get("pending") or {}
-        failed = state.get("failed") or {}
-        history = state.get("history") or []
-        current = state.get("current")
-
-        content: List[dict] = []
-
-        # 顶部：插件名 + 运行状态胶囊
-        if state.get("last_error"):
-            status_pill = self._pill("最近异常", "warning")
-        elif state.get("baseline_done") is not True:
-            status_pill = self._pill("等待首次扫描", "info")
-        else:
-            status_pill = self._pill("监控中", "success")
-        content.append(
-            {
-                "component": "div",
-                "props": {
-                    "class": "mp-page-header",
-                    "style": "display:flex;align-items:center;gap:8px;",
-                },
-                "content": [
-                    {
-                        "component": "span",
-                        "props": {"style": "font-size:15px;font-weight:500;"},
-                        "text": self.plugin_name,
-                    },
-                    {"component": "VSpacer"},
-                    status_pill,
-                ],
-            }
-        )
-
-        if state.get("last_error"):
-            content.append(self._notice(f"最近错误：{state.get('last_error')}", "error"))
-        if state.get("baseline_done") is not True:
-            content.append(self._notice("尚未建立初始文件基线，等待首次扫描。", "info"))
-
-        # 运行概览标题与最后扫描时间
-        content.append(
-            self._section_header(
-                "运行概览", right=f"最后扫描 {_format_time(state.get('last_scan'))}"
-            )
-        )
-
-        pending_note = "暂无等待任务"
-        if pending:
-            earliest = min(float(item.get("due_at", 0)) for item in pending.values()) - now
-            if earliest <= 0:
-                pending_note = "已到期，等待下一轮扫描"
-            else:
-                pending_note = f"最早约 {max(1, int((earliest + 59) // 60))} 分钟后"
-        today_uploaded = sum(
-            1
-            for entry in history
-            if entry.get("action") == "uploaded" and _same_local_day(entry.get("time"), now)
-        )
-        content.append(
-            self._metric_strip(
-                [
-                    self._metric_cell(
-                        "今日成功",
-                        today_uploaded,
-                        "按最近记录统计",
-                        "success",
-                        "mdi-check-circle-outline",
-                    ),
-                    self._metric_cell(
-                        "待上传",
-                        len(pending),
-                        pending_note,
-                        "info",
-                        "mdi-cloud-upload-outline",
-                    ),
-                    self._metric_cell(
-                        "观察中",
-                        len(watching),
-                        "等待大小与时间稳定",
-                        "warning",
-                        "mdi-file-eye-outline",
-                    ),
-                    self._metric_cell(
-                        "失败",
-                        len(failed),
-                        "处理后自动重新排队",
-                        "error",
-                        "mdi-alert-circle-outline",
-                    ),
-                ]
-            )
-        )
-
-        # 正在上传提示
-        if isinstance(current, dict) and current.get("path"):
-            started = float(current.get("started") or now)
-            current_path = Path(str(current.get("path")))
-            cur_root = current.get("root")
-            cur_rel = current.get("rel_parent")
-            if cur_rel is None:
-                cur_rel = self._relative_parent(current_path, cur_root)
-            cur_target = current.get("target")
-            if not cur_target:
-                cur_mapping = self._mapping_for_root(cur_root) or self._mapping_for_path(
-                    current_path
-                )
-                cur_target = cur_mapping["target"] if cur_mapping else "/"
-            dest_folder = PurePosixPath(cur_target)
-            if self._keep_structure and cur_rel:
-                dest_folder = dest_folder / cur_rel
-            dest_path = (dest_folder / current_path.name).as_posix()
-            content.append(
-                {
-                    "component": "VAlert",
-                    "props": {
-                        "type": "info",
-                        "variant": "tonal",
-                        "title": "正在上传",
-                        "class": "mt-2",
-                    },
-                    "content": [
-                        {
-                            "component": "div",
-                            "props": {"style": "font-size:13px;font-weight:500;"},
-                            "text": current_path.name,
-                        },
-                        {
-                            "component": "div",
-                            "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
-                            "text": (
-                                f"正在上传至 {dest_path} · 已用时 {_format_duration(now - started)}"
-                            ),
-                        },
-                        {
-                            "component": "VProgressLinear",
-                            "props": {
-                                "indeterminate": True,
-                                "color": "info",
-                                "height": 4,
-                                "rounded": True,
-                            },
-                        },
-                    ],
-                }
-            )
-
-        # 待上传队列（含观察中的文件）
-        queue_rows: List[List[dict]] = []
-        for path, item in sorted(
-            pending.items(), key=lambda pair: float(pair[1].get("due_at", 0))
-        ):
-            remaining = float(item.get("due_at", 0)) - now
-            attempts = int(item.get("attempts") or 0)
-            error_text = str(item.get("last_error") or "")
-            file_note = ""
-            if attempts > 0:
-                if remaining > 0:
-                    due_text = f"约 {_format_wait(remaining)}后重试"
-                else:
-                    due_text = "等待下一轮扫描重试"
-                status_pill = self._pill("重试中", "warning")
-                if error_text:
-                    file_note = f"上次失败：{error_text}"
-            elif remaining > 0:
-                minutes = max(1, int((remaining + 59) // 60))
-                due_text = f"约 {minutes} 分钟后上传"
-                status_pill = self._pill("延迟等待", "info")
-            else:
-                due_text = "等待下一轮扫描"
-                status_pill = self._pill("已到期", "success")
-            queue_rows.append(
-                [
-                    {
-                        "component": "td",
-                        "props": {"style": _TD_STYLE + "white-space:nowrap;"},
-                        "content": [status_pill],
-                    },
-                    self._file_cell(
-                        Path(path).name,
-                        self._display_parent(
-                            Path(path), item.get("root"), item.get("rel_parent")
-                        ),
-                        file_note,
-                    ),
-                    self._cell(_format_size(item.get("size")), "white-space:nowrap;", muted=True),
-                    self._cell(due_text, "white-space:nowrap;"),
-                    self._cell(
-                        f"{attempts}/{_MAX_RETRIES}" if attempts else "—",
-                        "white-space:nowrap;",
-                        muted=True,
-                    ),
-                ]
-            )
-        for path, watch in sorted(
-            watching.items(), key=lambda pair: float(pair[1].get("first_seen", 0))
-        ):
-            queue_rows.append(
-                [
-                    {
-                        "component": "td",
-                        "props": {"style": _TD_STYLE + "white-space:nowrap;"},
-                        "content": [self._pill("等待稳定")],
-                    },
-                    self._file_cell(
-                        Path(path).name, self._display_parent(Path(path), watch.get("root"))
-                    ),
-                    self._cell(_format_size(watch.get("size")), "white-space:nowrap;", muted=True),
-                    self._cell(
-                        f"稳定后延迟 {self._delay_minutes} 分钟",
-                        "white-space:nowrap;",
-                        muted=True,
-                    ),
-                    self._cell("—", "white-space:nowrap;", muted=True),
-                ]
-            )
-
-        content.append(
-            self._section_header(
-                "待上传队列",
-                badge=str(len(queue_rows)),
-                right="按到期时间排序" if queue_rows else "",
-            )
-        )
-        if queue_rows:
-            content.append(
-                self._grid_table(
-                    ["状态", "文件", "大小", "预计上传", "重试"],
-                    ["96px", "", "76px", "132px", "48px"],
-                    queue_rows,
-                )
-            )
-        else:
-            content.append(
-                self._empty_placeholder(
-                    "mdi-cloud-upload-outline",
-                    "暂无待上传文件",
-                    "新文件出现后会先显示“等待稳定”，随后进入延迟等待。",
-                )
-            )
-
-        # 失败文件
-        if failed:
-            content.append(
-                self._section_header("失败文件", badge=str(len(failed)), badge_tone="error")
-            )
-            failed_items = sorted(
-                failed.items(), key=lambda pair: float(pair[1].get("time", 0)), reverse=True
-            )
-            failed_nodes: List[dict] = []
-            for path, item in failed_items:
-                name = Path(path).name
-                parent = self._display_parent(Path(path), item.get("root"))
-                item_children: List[dict] = [
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": "display:flex;align-items:center;gap:8px;"
-                        },
-                        "content": [
-                            self._pill("上传失败", "error"),
-                            {"component": "VSpacer"},
-                            {
-                                "component": "span",
-                                "props": {
-                                    "style": f"font-size:11px;color:{_MUTED_TEXT};"
-                                },
-                                "text": _format_time(item.get("time")),
-                            },
-                        ],
-                    },
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": (
-                                "font-size:13px;font-weight:500;line-height:1.4;"
-                                "word-break:break-all;"
-                            )
-                        },
-                        "text": name,
-                    },
-                ]
-                if parent:
-                    item_children.append(
-                        {
-                            "component": "div",
-                            "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
-                            "text": parent,
-                        }
-                    )
-                item_children.append(
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": (
-                                "font-size:11px;line-height:1.5;"
-                                "color:rgb(var(--v-theme-error));word-break:break-word;"
-                            )
-                        },
-                        "text": str(item.get("message") or ""),
-                    }
-                )
-                failed_nodes.append({"component": "VListItem", "content": item_children})
-            content.append(
-                {
-                    "component": "VList",
-                    "props": {"density": "compact"},
-                    "content": failed_nodes,
-                }
-            )
-            content.append(
-                {
-                    "component": "VAlert",
-                    "props": {
-                        "type": "info",
-                        "variant": "tonal",
-                        "title": "处理建议",
-                        "text": (
-                            "先确认 115 登录、网络与存储空间正常；结果不确定的文件"
-                            "请先到 115 核对是否已存在，再替换或删除本地文件重新排队。"
-                        ),
-                        "class": "mt-2",
-                    },
-                }
-            )
-
-        # 最近记录
-        recent = list(reversed(history))[:20]
-        content.append(
-            self._section_header(
-                "最近记录",
-                badge=f"最近 {len(recent)} / 共 {len(history)} 条",
-                right=f"最多保留 {_HISTORY_LIMIT} 条",
-            )
-        )
-        if not recent:
-            content.append(
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "text-caption text-medium-emphasis",
-                        "style": "padding:10px 0;",
-                    },
-                    "text": "暂无上传记录。",
-                }
-            )
-        else:
-            history_nodes: List[dict] = []
-            for entry in recent:
-                action = str(entry.get("action") or "")
-                action_label, action_tone = {
-                    "uploaded": ("上传成功", "success"),
-                    "skipped": ("跳过", "info"),
-                    "failed": ("失败", "error"),
-                }.get(action, (action or "-", None))
-                detail_name = Path(str(entry.get("path") or "")).name
-                message = str(entry.get("message") or "")
-                entry_children: List[dict] = [
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": "display:flex;align-items:center;gap:8px;"
-                        },
-                        "content": [
-                            self._pill(action_label, action_tone),
-                            {"component": "VSpacer"},
-                            {
-                                "component": "span",
-                                "props": {
-                                    "style": f"font-size:11px;color:{_MUTED_TEXT};"
-                                },
-                                "text": _format_short_time(entry.get("time")),
-                            },
-                        ],
-                    },
-                    {
-                        "component": "div",
-                        "props": {
-                            "style": "font-size:12px;line-height:1.4;word-break:break-all;"
-                        },
-                        "text": detail_name,
-                    },
-                ]
-                if message:
-                    entry_children.append(
-                        {
-                            "component": "div",
-                            "props": {
-                                "style": (
-                                    f"font-size:11px;line-height:1.4;color:{_MUTED_TEXT};"
-                                    "word-break:break-all;"
-                                )
-                            },
-                            "text": message,
-                        }
-                    )
-                history_nodes.append({"component": "VListItem", "content": entry_children})
-            content.append(
-                {
-                    "component": "VList",
-                    "props": {"density": "compact"},
-                    "content": history_nodes,
-                }
-            )
-
-        # 页脚：折叠的当前配置
-        if len(self._mappings) == 1:
-            config_rows = [
-                ("监控目录", self._mappings[0]["local"]),
-                ("115 目标文件夹", self._mappings[0]["target"]),
-            ]
-        else:
-            config_rows = [
-                (f"目录映射 {index}", f"{mapping['local']} → {mapping['target']}")
-                for index, mapping in enumerate(self._mappings, 1)
-            ]
-        config_rows += [
-            ("延迟上传", f"{self._delay_minutes} 分钟"),
-            ("稳定等待", f"{self._stable_seconds} 秒"),
-            ("扫描间隔", f"{self._scan_interval_minutes} 分钟"),
-            ("保留子目录结构", "是" if self._keep_structure else "否"),
-            ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
-            ("同时上传已有文件", "是" if self._upload_existing else "否"),
-            ("发送通知", "是" if self._notify else "否"),
-            ("富文本通知", "是" if self._rich_notify else "否"),
-        ]
-        config_cells: List[List[dict]] = []
-        for label, value in config_rows:
-            config_cells.append(
-                [
-                    {
-                        "component": "td",
-                        "props": {
-                            "style": (
-                                _TD_STYLE + f"color:{_MUTED_TEXT};white-space:nowrap;"
-                            )
-                        },
-                        "text": label,
-                    },
-                    {
-                        "component": "td",
-                        "props": {"style": _TD_STYLE + "word-break:break-all;"},
-                        "text": str(value),
-                    },
-                ]
-            )
-        content.append(
-            {
-                "component": "VExpansionPanels",
-                "props": {"variant": "accordion", "flat": True, "class": "mt-4"},
-                "content": [
-                    {
-                        "component": "VExpansionPanel",
-                        "content": [
-                            {
-                                "component": "VExpansionPanelTitle",
-                                "text": f"当前配置（{len(config_rows)} 项）",
-                            },
-                            {
-                                "component": "VExpansionPanelText",
-                                "content": [
-                                    self._grid_table(
-                                        ["配置项", "值"], ["36%", ""], config_cells
-                                    )
-                                ],
-                            },
-                        ],
-                    }
-                ],
-            }
-        )
-
-        return [
-            {
-                "component": "VCard",
-                "props": {
-                    "variant": "outlined",
-                    "style": (
-                        f"border:0.5px solid {_HAIRLINE};border-radius:16px;"
-                        "background:rgb(var(--v-theme-surface));"
-                    ),
-                },
-                "content": [
-                    {
-                        "component": "VCardText",
-                        "props": {"style": "padding:20px 24px 16px;"},
-                        "content": content,
-                    }
-                ],
-            }
-        ]
-
-    @staticmethod
-    def _alert(
-        text: str,
-        alert_type: str,
-        margin: bool = True,
-        title: Optional[str] = None,
-    ) -> dict:
-        """
-        构造提示条组件（用于插件未启用/未配置等前置状态提示）。
-
-        :param text: 提示文本
-        :param alert_type: VAlert 类型（info / warning / error / success）
-        :param margin: 是否添加上边距
-        :param title: 可选标题
-        :return: Vuetify 组件字典
-        """
-        props: Dict[str, Any] = {"type": alert_type, "variant": "tonal", "text": text}
-        if margin:
-            props["class"] = "mt-3"
-        if title:
-            props["title"] = title
-        return {"component": "VAlert", "props": props}
-
-    @staticmethod
-    def _pill(label: str, tone: Optional[str] = None) -> dict:
-        """
-        构造语义胶囊标签，使用 VChip 以便 Web 与 App 原生渲染器一致呈现。
-
-        :param label: 标签文本
-        :param tone: 语义色（primary/info/success/warning/error），None 为中性灰
-        :return: VChip 组件字典
-        """
-        return {
-            "component": "VChip",
-            "props": {
-                "size": "small",
-                "variant": "tonal",
-                "color": tone or "grey",
-            },
-            "text": str(label),
-        }
-
-    def _section_header(
-        self,
-        title: str,
-        badge: str = "",
-        badge_tone: Optional[str] = None,
-        right: str = "",
-    ) -> dict:
-        """
-        构造区块标题行：标题、数量徽标与可选的右侧说明。
-        末尾放置 VSpacer，App 原生渲染器会因此按横排展示。
-
-        :param title: 区块标题
-        :param badge: 可选徽标文本
-        :param badge_tone: 徽标语义色
-        :param right: 可选右侧说明文本
-        :return: div 组件字典
-        """
-        children: List[dict] = [
-            {
-                "component": "span",
-                "props": {"style": "font-size:13px;font-weight:500;"},
-                "text": title,
-            }
-        ]
-        if badge:
-            children.append(self._pill(badge, badge_tone))
-        children.append({"component": "VSpacer"})
-        if right:
-            children.append(
-                {
-                    "component": "span",
-                    "props": {"style": f"font-size:11px;color:{_MUTED_TEXT};"},
-                    "text": right,
-                }
-            )
-        return {
-            "component": "div",
-            "props": {
-                "class": "mp-section-header",
-                "style": "display:flex;align-items:center;gap:8px;margin-top:20px;margin-bottom:8px;",
-            },
-            "content": children,
-        }
-
-    @staticmethod
-    def _metric_cell(
-        label: str,
-        value: int,
-        note: str,
-        tone: Optional[str] = None,
-        icon: str = "",
-    ) -> dict:
-        """
-        构造概览统计卡片：使用 VCard tonal 语义色，App 原生渲染为独立面板。
-
-        :param label: 指标名称
-        :param value: 指标数值
-        :param note: 数值下方的简短说明
-        :param tone: 语义色（primary/info/success/warning/error），None 时为中性灰
-        :param icon: 标题左侧的 Material Design 图标名
-        :return: VCard 组件字典
-        """
-        accent = tone or "grey"
-        head_children: List[dict] = []
-        if icon:
-            icon_props: Dict[str, Any] = {"size": "x-small"}
-            if tone:
-                icon_props["color"] = tone
-            head_children.append(
-                {
-                    "component": "VIcon",
-                    "props": icon_props,
-                    "text": icon,
-                }
-            )
-        head_children.append(
-            {
-                "component": "span",
-                "props": {"style": "font-size:.75rem;font-weight:600;"},
-                "text": label,
-            }
-        )
-        head_children.append({"component": "VSpacer"})
-        value_style = (
-            "margin-top:8px;font-size:1.25rem;font-weight:700;line-height:1;letter-spacing:0;"
-        )
-        if tone:
-            value_style += f"color:rgb(var(--v-theme-{tone}));"
-        return {
-            "component": "VCard",
-            "props": {
-                "variant": "tonal",
-                "color": accent,
-                "class": "mp-metric-card",
-            },
-            "content": [
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "mp-metric-head",
-                        "style": "display:flex;align-items:center;gap:6px;",
-                    },
-                    "content": head_children,
-                },
-                {
-                    "component": "div",
-                    "props": {"style": value_style},
-                    "text": str(value),
-                },
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "text-caption text-medium-emphasis",
-                        "style": "margin-top:4px;",
-                    },
-                    "text": note,
-                },
-            ],
-        }
-
-    @staticmethod
-    def _metric_strip(cells: List[dict]) -> dict:
-        """
-        构造概览统计卡片网格；类名含 grid 让 App 原生渲染器按多列网格展示。
-
-        :param cells: 指标卡片列表
-        :return: div 组件字典
-        """
-        return {
-            "component": "div",
-            "props": {
-                "class": "mp-metrics-grid",
-                "style": (
-                    "display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));"
-                    "gap:8px;margin-top:10px;"
-                ),
-            },
-            "content": cells,
-        }
-
-    @staticmethod
-    def _notice(text: str, tone: str = "info") -> dict:
-        """
-        构造语义提示条（VAlert），Web 与 App 均可原生识别。
-
-        :param text: 提示文本
-        :param tone: 语义色
-        :return: VAlert 组件字典
-        """
-        return {
-            "component": "VAlert",
-            "props": {
-                "type": tone,
-                "variant": "tonal",
-                "density": "compact",
-                "text": text,
-                "class": "mt-2",
-            },
-        }
-
-    @staticmethod
-    def _empty_placeholder(icon: str, title: str, hint: str) -> dict:
-        """
-        构造空态占位块（Web 显示虚线边框，App 纵向居中展示）。
-
-        :param icon: 图标名
-        :param title: 空态标题
-        :param hint: 补充说明
-        :return: div 组件字典
-        """
-        return {
-            "component": "div",
-            "props": {
-                "class": "mp-empty-state text-center",
-                "style": (
-                    "margin-top:10px;border:1px dashed rgba(var(--v-border-color), 0.24);"
-                    "border-radius:12px;padding:22px 16px;text-align:center;"
-                ),
-            },
-            "content": [
-                {
-                    "component": "VIcon",
-                    "props": {"size": 26, "class": "text-medium-emphasis"},
-                    "text": icon,
-                },
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "text-body-2 font-weight-medium",
-                        "style": "margin-top:6px;",
-                    },
-                    "text": title,
-                },
-                {
-                    "component": "div",
-                    "props": {
-                        "class": "text-caption text-medium-emphasis",
-                        "style": "margin-top:2px;",
-                    },
-                    "text": hint,
-                },
-            ],
-        }
-
-    @staticmethod
-    def _cell(text: Any, extra_style: str = "", muted: bool = False) -> dict:
-        """
-        构造表格普通单元格。
-
-        :param text: 单元格文本
-        :param extra_style: 追加的内联样式
-        :param muted: 是否使用弱化文字颜色
-        :return: td 组件字典
-        """
-        props: Dict[str, Any] = {"style": _TD_STYLE + extra_style}
-        if muted:
-            props["class"] = "text-medium-emphasis"
-        return {"component": "td", "props": props, "text": str(text)}
-
-    @staticmethod
-    def _file_cell(name: str, parent: str = "", note: str = "") -> dict:
-        """
-        构造文件名单元格：主行文件名，次行子目录与可选错误说明。
-
-        :param name: 文件名
-        :param parent: 相对子目录（为空则不显示）
-        :param note: 可选错误说明（例如上次失败原因）
-        :return: td 组件字典
-        """
-        content: List[dict] = [
-            {
-                "component": "div",
-                "props": {
-                    "title": name,
-                    "style": (
-                        "font-size:13px;font-weight:500;line-height:1.4;overflow:hidden;"
-                        "text-overflow:ellipsis;white-space:nowrap;"
-                    ),
-                },
-                "text": name,
-            }
-        ]
-        if parent:
-            content.append(
-                {
-                    "component": "div",
-                    "props": {
-                        "title": parent,
-                        "style": (
-                            f"font-size:11px;line-height:1.4;margin-top:2px;color:{_MUTED_TEXT};"
-                            "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-                        ),
-                    },
-                    "text": parent,
-                }
-            )
-        if note:
-            content.append(
-                {
-                    "component": "div",
-                    "props": {
-                        "title": note,
-                        "style": (
-                            "font-size:11px;line-height:1.4;margin-top:2px;"
-                            "color:rgb(var(--v-theme-error));overflow:hidden;"
-                            "text-overflow:ellipsis;white-space:nowrap;"
-                        ),
-                    },
-                    "text": note,
-                }
-            )
-        return {"component": "td", "props": {"style": _TD_STYLE}, "content": content}
-
-    @staticmethod
-    def _grid_table(
-        headers: List[str], widths: List[str], rows: List[List[dict]]
-    ) -> dict:
-        """
-        构造表格：直接输出 VTable + thead/tbody，使 Web 与 App 原生表格都能识别。
-
-        :param headers: 表头文本列表
-        :param widths: 与表头等长的列宽列表（空字符串表示自适应列）
-        :param rows: 行数据（每行为单元格字典列表）
-        :return: VTable 组件字典
-        """
-        header_cells: List[dict] = []
-        for header, width in zip(headers, widths):
-            style = _TH_STYLE
-            if width:
-                style += f"width:{width};"
-            header_cells.append(
-                {
-                    "component": "th",
-                    "props": {"scope": "col", "style": style},
-                    "text": header,
-                }
-            )
-        return {
-            "component": "VTable",
-            "props": {"class": "mp-table"},
-            "content": [
-                {
-                    "component": "thead",
-                    "content": [{"component": "tr", "content": header_cells}],
-                },
-                {
-                    "component": "tbody",
-                    "content": [{"component": "tr", "content": row} for row in rows],
-                },
-            ],
-        }
+        return None
 
     def _mapping_for_root(self, root: Optional[str]) -> Optional[Dict[str, str]]:
         """

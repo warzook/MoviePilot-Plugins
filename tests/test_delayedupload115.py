@@ -455,31 +455,34 @@ def test_config_clamping_and_normalization(plugin_factory, tmp_path):
     assert plugin2._target_folder == "/a/b/c"
 
 
-def test_service_registration_and_form(plugin_factory, tmp_path):
-    """启用时注册 interval 扫描服务；表单与页面结构可用。"""
+def test_service_registration_and_vue_mode(plugin_factory, tmp_path):
+    """启用时注册 interval 扫描服务；Vue 模式下表单/详情页返回空壳并暴露状态接口。"""
     fake = FakeU115()
     plugin, _ = plugin_factory(fake, scan_interval_minutes=3)
     services = plugin.get_service()
     assert services and services[0]["trigger"] == "interval"
     assert services[0]["kwargs"] == {"minutes": 3}
 
+    assert plugin.get_render_mode() == ("vue", "dist/assets")
     form, defaults = plugin.get_form()
-    assert form and defaults["delay_minutes"] == 30
+    assert form is None
+    assert defaults["delay_minutes"] == 30
     # 旧版单目录配置会预填为新版目录映射默认值
     assert defaults["monitor_mappings"] == f"{tmp_path} => /待整理"
+    assert plugin.get_page() is None
 
-    page = plugin.get_page()
-    assert isinstance(page, list)
-    assert len(page) == 1
-    assert page[0]["component"] == "VCard"
-    assert page[0]["props"]["variant"] == "outlined"
-    empty_serialized = json.dumps(page, ensure_ascii=False)
-    assert "暂无待上传文件" in empty_serialized
-    assert "1px dashed" in empty_serialized
+    paths = {route["path"] for route in plugin.get_api()}
+    assert paths == {"/state", "/scan_now"}
+
+    dist_entry = PLUGIN_FILE.parent / "dist" / "assets" / "remoteEntry.js"
+    assert dist_entry.is_file()
 
     plugin.init_plugin({"enabled": False})
     assert plugin.get_service() == []
-    assert plugin.get_page()[0]["props"]["type"] == "warning"
+    snapshot = plugin.api_state()
+    assert snapshot["success"] is True
+    assert snapshot["data"]["status"] == "disabled"
+    assert snapshot["data"]["status_label"] == "已停用"
 
 
 def test_history_trimmed(plugin_factory, tmp_path):
@@ -495,85 +498,38 @@ def test_history_trimmed(plugin_factory, tmp_path):
     assert state["history"][0]["time"] == 10
 
 
-def _walk_nodes(node):
-    """深度遍历页面/表单组件字典。"""
-    if isinstance(node, dict):
-        yield node
-        for value in node.values():
-            yield from _walk_nodes(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from _walk_nodes(value)
-
-
-def _texts(node):
-    """收集组件树中所有 text 字段文本。"""
-    for item in _walk_nodes(node):
-        text = item.get("text")
-        if isinstance(text, str):
-            yield text
-
-
-def test_form_grouped_sections_and_compact_fields(plugin_factory, tmp_path):
-    """配置表单按三组分区，数值字段带单位后缀与范围属性。"""
+def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
+    """Vue 配置页依赖 get_form 返回完整默认配置，覆盖所有配置项。"""
     plugin, _ = plugin_factory(FakeU115())
     form, defaults = plugin.get_form()
-    serialized = json.dumps(form, ensure_ascii=False)
-    for title in ("运行控制", "上传设置", "行为选项", "通知"):
-        assert title in serialized
-
-    fields = {}
-    switches = {}
-    textareas = {}
-    for node in _walk_nodes(form):
-        component = node.get("component")
-        props = node.get("props") or {}
-        if component == "VTextField":
-            fields[props["model"]] = props
-        elif component == "VSwitch":
-            switches[props["model"]] = props
-        elif component == "VTextarea":
-            textareas[props["model"]] = props
-
-    assert set(fields) == {"delay_minutes", "stable_seconds", "scan_interval_minutes"}
-    assert set(switches) == {
+    assert form is None
+    assert set(defaults) == {
         "enabled",
-        "onlyonce",
+        "monitor_mappings",
+        "delay_minutes",
+        "stable_seconds",
+        "scan_interval_minutes",
         "keep_structure",
         "delete_after_upload",
         "upload_existing",
         "notify",
         "rich_notify",
+        "onlyonce",
     }
-    assert switches["onlyonce"]["label"] == "立即扫描一次"
-    assert "立即" in switches["onlyonce"]["hint"]
-    assert switches["notify"]["label"] == "发送通知"
-    assert "变化" in switches["notify"]["hint"]
-    assert switches["rich_notify"]["label"] == "富文本通知"
-    assert defaults["onlyonce"] is False
+    assert defaults["enabled"] is False
+    assert defaults["delay_minutes"] == 30
+    assert defaults["stable_seconds"] == 30
+    assert defaults["scan_interval_minutes"] == 1
+    assert defaults["keep_structure"] is True
+    assert defaults["delete_after_upload"] is False
+    assert defaults["upload_existing"] is False
     assert defaults["notify"] is False
     assert defaults["rich_notify"] is True
-    assert set(textareas) == {"monitor_mappings"}
-    assert textareas["monitor_mappings"]["label"] == "目录映射（每行一条）"
-    assert "=>" in textareas["monitor_mappings"]["placeholder"]
-    assert "=>" in textareas["monitor_mappings"]["hint"]
-    assert fields["delay_minutes"]["label"] == "延迟上传"
-    assert fields["delay_minutes"]["suffix"] == "分钟"
-    assert fields["delay_minutes"]["min"] == 1 and fields["delay_minutes"]["max"] == 10080
-    assert fields["stable_seconds"]["label"] == "稳定等待"
-    assert fields["stable_seconds"]["suffix"] == "秒"
-    assert fields["stable_seconds"]["min"] == 0 and fields["stable_seconds"]["max"] == 3600
-    assert fields["scan_interval_minutes"]["label"] == "扫描间隔"
-    assert fields["scan_interval_minutes"]["max"] == 60
-    assert "（分钟）" not in serialized and "（秒）" not in serialized
-    assert defaults["delay_minutes"] == 30
-    # 所有字段都提供了提示且数值字段有步长
-    assert all(props.get("hint") for props in [*fields.values(), *switches.values(), *textareas.values()])
-    assert all(fields[model].get("step") == 1 for model in ("delay_minutes", "stable_seconds", "scan_interval_minutes"))
+    assert defaults["onlyonce"] is False
 
 
-def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
-    """状态页包含指标卡、语义状态标签、折叠配置摘要与操作建议。"""
+def test_state_api_payload_for_page(plugin_factory, tmp_path):
+    """状态接口输出指标、队列、失败、历史、当前上传与配置摘要供 Vue 页面直接渲染。"""
     plugin, _ = plugin_factory(FakeU115())
     now = time.time()
     monitor = tmp_path
@@ -613,18 +569,18 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
         "processed": {},
         "history": [
             {
-                "time": now,
-                "path": str(monitor / "ok.mkv"),
-                "name": "ok.mkv",
-                "action": "uploaded",
-                "message": "/待整理/ok.mkv",
-            },
-            {
                 "time": now - 100000,
                 "path": str(monitor / "old.mkv"),
                 "name": "old.mkv",
                 "action": "failed",
                 "message": "old failure",
+            },
+            {
+                "time": now,
+                "path": str(monitor / "ok.mkv"),
+                "name": "ok.mkv",
+                "action": "uploaded",
+                "message": "/待整理/ok.mkv",
             },
         ],
         "last_scan": now,
@@ -636,82 +592,92 @@ def test_page_metrics_queue_chips_and_config_panel(plugin_factory, tmp_path):
         },
     }
     plugin.save_data("state", state)
-    page = plugin.get_page()
+    payload = plugin.api_state()
+    assert payload["success"] is True
+    data = payload["data"]
 
-    # 概览统计卡片：VCard tonal 语义色，App 原生渲染为独立面板
-    metrics = {}
-    accents = {}
-    for node in _walk_nodes(page):
-        if node.get("component") == "VCard":
-            props = node.get("props") or {}
-            if "mp-metric-card" in (props.get("class") or ""):
-                texts = [text for text in _texts(node) if not text.startswith("mdi-")]
-                metrics[texts[0]] = texts[1]
-                accents[texts[0]] = props.get("color")
-    assert metrics == {"今日成功": "1", "待上传": "2", "观察中": "1", "失败": "1"}
-    # 概览卡片顺序：今日成功固定在最左侧
-    assert list(metrics) == ["今日成功", "待上传", "观察中", "失败"]
-    assert accents == {
-        "今日成功": "success",
-        "待上传": "info",
-        "观察中": "warning",
-        "失败": "error",
+    assert data["status"] == "monitoring"
+    assert data["status_label"] == "监控中"
+    assert data["status_tone"] == "success"
+    assert data["baseline_done"] is True
+    assert data["metrics"] == {
+        "today_uploaded": 1,
+        "pending": 2,
+        "pending_note": "最早约 1 分钟后",
+        "watching": 1,
+        "failed": 1,
     }
-    # 辅助函数在未传 tone 时使用中性灰
-    neutral = mod.DelayedUpload115._metric_cell(
-        "失败", 0, "处理后自动重新排队", None, "mdi-alert-circle-outline"
-    )
-    assert neutral["props"]["color"] == "grey"
+    assert data["settings"] == {
+        "delay_minutes": 10,
+        "stable_seconds": 30,
+        "scan_interval_minutes": 1,
+    }
 
-    # 状态胶囊：VChip 语义色，App 原生可直接渲染
-    chip_colors = {}
-    for node in _walk_nodes(page):
-        if node.get("component") == "VChip":
-            props = node.get("props") or {}
-            texts = list(_texts(node))
-            if texts:
-                chip_colors[texts[0]] = props.get("color")
-    assert {"延迟等待", "等待稳定", "重试中", "上传成功", "失败", "监控中", "上传失败"} <= set(
-        chip_colors
-    )
-    assert chip_colors["延迟等待"] == "info"
-    assert chip_colors["重试中"] == "warning"
-    assert chip_colors["上传成功"] == "success"
-    assert chip_colors["失败"] == "error"
-    assert chip_colors["上传失败"] == "error"
-    assert chip_colors["等待稳定"] == "grey"
+    # 队列按到期时间排序：重试中的 b.mkv 在前，延迟等待的 a.mkv 随后，观察中的 watch.mkv 最后
+    queue = data["queue"]
+    assert [item["name"] for item in queue] == ["b.mkv", "a.mkv", "watch.mkv"]
+    assert queue[0]["parent"] == "sub"
+    assert queue[0]["status_label"] == "重试中"
+    assert queue[0]["status_tone"] == "warning"
+    assert queue[0]["retry"] == f"1/{mod._MAX_RETRIES}"
+    assert "115 上传返回空结果" in queue[0]["note"]
+    assert queue[1]["status_label"] == "延迟等待"
+    assert queue[1]["status_tone"] == "info"
+    assert queue[1]["retry"] == "—"
+    assert queue[2]["status_label"] == "等待稳定"
+    assert queue[2]["status_tone"] == "neutral"
+    assert "10 分钟" in queue[2]["due"]
+    assert queue[1]["size"] == "2.0 KB"
 
-    # 队列表头缩为 5 列
-    headers = [
-        node.get("text")
-        for node in _walk_nodes(page)
-        if node.get("component") == "th" and (node.get("props") or {}).get("scope") == "col"
-    ]
-    assert headers[:5] == ["状态", "文件", "大小", "预计上传", "重试"]
+    assert data["failed_files"][0]["name"] == "c.mkv"
+    assert data["failed_files"][0]["message"] == "上传结果不确定，请人工核对"
 
-    serialized = json.dumps(page, ensure_ascii=False)
-    assert "正在上传至" in serialized and "big.mkv" in serialized and "已用时" in serialized
-    assert "处理建议" in serialized
-    assert "当前配置（10 项）" in serialized
-    # 历史记录标题注明条数与保留上限
-    assert "共 2 条" in serialized and f"最多保留 {mod._HISTORY_LIMIT} 条" in serialized
+    history = data["history"]
+    assert [item["action_label"] for item in history] == ["上传成功", "失败"]
+    assert [item["action_tone"] for item in history] == ["success", "error"]
+    assert history[0]["name"] == "ok.mkv"
+    assert history[1]["message"] == "old failure"
+    assert data["history_total"] == 2
+    assert data["history_limit"] == mod._HISTORY_LIMIT
 
-    # App 原生兼容：外层卡片 + 指标卡，表格/列表/提示使用语义组件，不使用原始表格与自定义 CSS
-    assert len(page) == 1 and page[0]["component"] == "VCard"
-    assert page[0]["props"]["variant"] == "outlined"
-    components = [node.get("component") for node in _walk_nodes(page)]
-    assert "VTable" in components and "VList" in components and "VAlert" in components
-    assert "table" not in components and "colgroup" not in components
-    assert sum(1 for name in components if name == "VCard") == 5
-    assert any(name == "VExpansionPanels" for name in components)
-    assert "--app-card-accent-rgb" not in serialized
-    assert "border-radius:999px" not in serialized
+    current = data["current"]
+    assert current["name"] == "big.mkv"
+    assert current["dest"] == "/待整理/big.mkv"
+    assert current["elapsed"] == "2 分 5 秒"
+
+    labels = [row["label"] for row in data["config_rows"]]
+    assert labels[:2] == ["监控目录", "115 目标文件夹"]
+    assert "延迟上传" in labels and len(labels) == 10
 
 
-def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
-    """计数为 0 时四张概览卡仍保持各自语义色（成功绿、待上传蓝、观察中黄、失败红）。"""
+def test_state_api_status_variants_and_scan_now(plugin_factory, monkeypatch, tmp_path):
+    """状态覆盖等待首次扫描/最近异常，扫描接口按启用状态校验并后台触发。"""
     plugin, _ = plugin_factory(FakeU115())
-    now = time.time()
+    # 尚未建立基线 -> 等待首次扫描
+    plugin.save_data(
+        "state",
+        {
+            "monitor_dir": str(tmp_path),
+            "baseline_done": False,
+            "watching": {},
+            "pending": {},
+            "failed": {},
+            "processed": {},
+            "history": [],
+            "last_scan": 0,
+            "last_error": "",
+            "current": None,
+        },
+    )
+    data = plugin.api_state()["data"]
+    assert data["status"] == "waiting"
+    assert data["status_label"] == "等待首次扫描"
+    assert data["status_tone"] == "info"
+    assert data["metrics"]["today_uploaded"] == 0
+    assert data["metrics"]["pending"] == 0
+    assert data["metrics"]["pending_note"] == "暂无等待任务"
+
+    # 有错误信息 -> 最近异常
     plugin.save_data(
         "state",
         {
@@ -722,25 +688,41 @@ def test_page_zero_metrics_keep_semantic_colors(plugin_factory, tmp_path):
             "failed": {},
             "processed": {},
             "history": [],
-            "last_scan": now,
-            "last_error": "",
+            "last_scan": 0,
+            "last_error": "监控目录不存在",
             "current": None,
         },
     )
-    page = plugin.get_page()
-    accents = {}
-    for node in _walk_nodes(page):
-        if node.get("component") == "VCard":
-            props = node.get("props") or {}
-            if "mp-metric-card" in (props.get("class") or ""):
-                texts = [text for text in _texts(node) if not text.startswith("mdi-")]
-                accents[texts[0]] = props.get("color")
-    assert accents == {
-        "今日成功": "success",
-        "待上传": "info",
-        "观察中": "warning",
-        "失败": "error",
-    }
+    data = plugin.api_state()["data"]
+    assert data["status"] == "warning"
+    assert data["status_label"] == "最近异常"
+    assert data["status_tone"] == "warning"
+    assert data["last_error"] == "监控目录不存在"
+
+    # 立即扫描：使用定时器在后台执行，不阻塞接口
+    captured = {}
+
+    class FakeTimer:
+        def __init__(self, interval, func, *args, **kwargs):
+            captured["interval"] = interval
+            captured["func"] = func
+            self.daemon = False
+
+        def start(self):
+            captured["started"] = True
+
+    monkeypatch.setattr(mod.threading, "Timer", FakeTimer)
+    result = plugin.api_scan_now()
+    assert result["success"] is True
+    assert captured["started"] is True
+    assert captured["interval"] <= 1
+    assert captured["func"].__self__ is plugin
+
+    # 未启用时拒绝手动扫描
+    plugin.init_plugin({"enabled": False, "monitor_dir": str(tmp_path), "target_folder": "/x"})
+    failed = plugin.api_scan_now()
+    assert failed["success"] is False
+    assert "未启用" in failed["message"]
 
 
 def test_parse_mappings_format_and_dedupe():
@@ -788,9 +770,10 @@ def test_multi_directory_mapping_routes_uploads(plugin_factory, tmp_path):
     assert messages["a.mkv"] == "/电影/a.mkv"
     assert messages["e01.mkv"] == "/剧集/S01/e01.mkv"
 
-    # 多目录模式下队列父路径附带监控目录名，配置摘要逐条列映射
-    serialized = json.dumps(plugin.get_page(), ensure_ascii=False)
-    assert "目录映射 1" in serialized and "目录映射 2" in serialized
+    # 多目录模式下配置摘要逐条列映射
+    rows = plugin.api_state()["data"]["config_rows"]
+    labels = [row["label"] for row in rows]
+    assert "目录映射 1" in labels and "目录映射 2" in labels
 
 
 def test_multi_directory_most_specific_mapping_wins(plugin_factory, tmp_path):
