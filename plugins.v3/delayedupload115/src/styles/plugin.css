@@ -572,6 +572,16 @@
   border-left: 3px solid var(--du-accent);
 }
 
+.du-uploading--checking,
+.du-uploading--verifying {
+  border-left-color: rgb(var(--v-theme-warning, 217, 119, 6));
+}
+
+.du-shell.du-dark .du-uploading--checking,
+.du-shell.du-dark .du-uploading--verifying {
+  border-left-color: #fbbf24;
+}
+
 .du-uploading-head {
   display: flex;
   align-items: center;
@@ -586,10 +596,31 @@
 }
 
 .du-uploading-name {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.du-uploading-filename {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.du-uploading-size {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--du-tile);
+  border: 1px solid var(--du-border);
+  color: var(--du-ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .du-uploading-dest {
@@ -615,6 +646,64 @@
   border-radius: inherit;
   background: var(--du-accent);
   animation: du-sweep 1.4s ease-in-out infinite;
+}
+
+.du-progress--determinate .du-progress-bar {
+  animation: none;
+  transform: none;
+  transition: width 0.5s ease;
+}
+
+.du-progress--verifying .du-progress-bar {
+  background: rgb(var(--v-theme-warning, 217, 119, 6));
+}
+
+.du-uploading-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  min-height: 18px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--du-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.du-uploading-amount {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.du-uploading-percent {
+  color: var(--du-ink);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.du-uploading-speed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: rgb(var(--v-theme-info, 37, 99, 235));
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.du-uploading-note {
+  white-space: nowrap;
+}
+
+.du-shell.du-dark .du-progress--verifying .du-progress-bar {
+  background: #fbbf24;
+}
+
+.du-shell.du-dark .du-uploading-speed {
+  color: #93c5fd;
 }
 
 @keyframes du-sweep {

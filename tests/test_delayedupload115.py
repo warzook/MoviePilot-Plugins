@@ -541,9 +541,10 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["onlyonce"] is False
 
 
-def test_state_api_payload_for_page(plugin_factory, tmp_path):
+def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     """状态接口输出指标、队列、失败、历史、当前上传与配置摘要供 Vue 页面直接渲染。"""
     plugin, _ = plugin_factory(FakeU115())
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
     now = time.time()
     monitor = tmp_path
     state = {
@@ -603,6 +604,7 @@ def test_state_api_payload_for_page(plugin_factory, tmp_path):
             "path": str(monitor / "big.mkv"),
             "name": "big.mkv",
             "started": now - 125,
+            "size": 343 * 1024 * 1024,
         },
     }
     plugin.save_data("state", state)
@@ -661,10 +663,81 @@ def test_state_api_payload_for_page(plugin_factory, tmp_path):
     assert current["name"] == "big.mkv"
     assert current["dest"] == "/待整理/big.mkv"
     assert current["elapsed"] == "2 分 5 秒"
+    assert current["size_text"] == "343.0 MB"
+    # 尚未收到分片上传进度 -> 处于校验阶段
+    assert current["phase"] == "checking"
+    assert current["phase_label"] == "校验中"
+    assert current["phase_tone"] == "warning"
+    assert current["phase_note"] == "正在计算校验值 / 秒传校验"
+    assert current["percent"] is None
+    assert current["percent_text"] == ""
+    assert current["uploaded_text"] == ""
+    assert current["speed_text"] == ""
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
     assert "延迟上传" in labels and len(labels) == 10
+
+
+def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path):
+    """上传活动信息区分校验/上传/收尾校验，上传中按进度差值计算速度。"""
+    plugin, _ = plugin_factory(FakeU115())
+    path = str(tmp_path / "big.mkv")
+    size = 400 * 1024 * 1024
+
+    # 校验阶段（无进度快照）
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda p: None)
+    info = plugin._upload_activity(path, size, 1000.0)
+    assert info["phase"] == "checking"
+    assert info["percent"] is None
+    assert info["speed_text"] == ""
+
+    # 上传阶段：首次采样仅记录基准，不显示速度
+    monkeypatch.setattr(
+        mod, "_read_upload_progress", lambda p: {"enable": True, "value": 10.0}
+    )
+    info = plugin._upload_activity(path, size, 1000.0)
+    assert info["phase"] == "uploading"
+    assert info["phase_label"] == "正在上传"
+    assert info["phase_tone"] == "info"
+    assert info["percent"] == 10.0
+    assert info["percent_text"] == "10%"
+    assert info["uploaded_text"] == "40.0 MB / 400.0 MB"
+    assert info["speed_text"] == ""
+
+    # 进度推进 10% -> 20%，间隔 10 秒：40 MB / 10 秒 = 4.0 MB/s
+    monkeypatch.setattr(
+        mod, "_read_upload_progress", lambda p: {"enable": True, "value": 20.0}
+    )
+    info = plugin._upload_activity(path, size, 1010.0)
+    assert info["percent_text"] == "20%"
+    assert info["uploaded_text"] == "80.0 MB / 400.0 MB"
+    assert info["speed_text"] == "4.0 MB/s"
+
+    # 进度未变化时保留上一次速度
+    info = plugin._upload_activity(path, size, 1015.0)
+    assert info["speed_text"] == "4.0 MB/s"
+
+    # 分片上传完成，进入 115 校验/收尾阶段
+    monkeypatch.setattr(
+        mod, "_read_upload_progress", lambda p: {"enable": False, "value": 100}
+    )
+    info = plugin._upload_activity(path, size, 1100.0)
+    assert info["phase"] == "verifying"
+    assert info["phase_label"] == "校验中"
+    assert info["phase_note"] == "上传完成，等待 115 校验确认"
+    assert info["percent"] == 100.0
+    assert info["uploaded_text"] == "400.0 MB / 400.0 MB"
+    assert info["speed_text"] == ""
+
+    # 新文件上传时速度采样重置
+    monkeypatch.setattr(
+        mod, "_read_upload_progress", lambda p: {"enable": True, "value": 5.0}
+    )
+    other = str(tmp_path / "next.mkv")
+    info = plugin._upload_activity(other, size, 1200.0)
+    assert info["percent_text"] == "5%"
+    assert info["speed_text"] == ""
 
 
 def test_state_api_status_variants_and_scan_now(plugin_factory, monkeypatch, tmp_path):

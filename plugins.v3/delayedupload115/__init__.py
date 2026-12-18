@@ -34,6 +34,12 @@ _NOTICE_TYPE = "scan_result"
 _NOTICE_TITLE = "115延迟上传结果"
 # 单个事件在通知中展示的最大长度
 _NOTICE_MESSAGE_LIMIT = 200
+# 上传阶段展示：阶段 -> (标签, 色调, 说明)
+_UPLOAD_PHASE_META = {
+    "checking": ("校验中", "warning", "正在计算校验值 / 秒传校验"),
+    "uploading": ("正在上传", "info", ""),
+    "verifying": ("校验中", "warning", "上传完成，等待 115 校验确认"),
+}
 
 # 插件数据 key：扫描状态、待上传队列与历史
 _STATE_KEY = "state"
@@ -282,6 +288,54 @@ def _format_duration(seconds: Any) -> str:
     return f"{total // 3600} 小时 {(total % 3600) // 60} 分"
 
 
+def _read_upload_progress(path: str) -> Optional[Dict[str, Any]]:
+    """
+    读取 MoviePilot 运行时的传输进度快照（115 存储适配器按分片写入）。
+
+    :param path: 本地文件绝对路径（与 115 适配器的进度键一致）
+    :return: 进度快照字典；模块不可用或无记录时返回 None
+    """
+    try:
+        from app.foundation.crypto import HashUtils
+        from app.runtime.progress import ProgressHelper
+
+        snapshot = ProgressHelper(HashUtils.md5(path)).get()
+    except Exception:  # pylint: disable=broad-except
+        return None
+    return snapshot if isinstance(snapshot, dict) else None
+
+
+def _reset_upload_progress(path: str) -> None:
+    """
+    清空指定路径遗留的进度快照，避免失败重试时先显示上一次的进度。
+
+    :param path: 本地文件绝对路径
+    """
+    try:
+        from app.foundation.crypto import HashUtils
+        from app.runtime.progress import ProgressHelper
+
+        ProgressHelper(HashUtils.md5(path)).end(text="", value=0)
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+
+def _format_speed(bytes_per_second: Any) -> str:
+    """
+    将每秒字节数格式化为易读的上传速度文本。
+
+    :param bytes_per_second: 每秒字节数
+    :return: 形如 3.4 MB/s 的文本；无效或非正值返回空字符串
+    """
+    try:
+        speed = float(bytes_per_second)
+    except (TypeError, ValueError):
+        return ""
+    if speed <= 0:
+        return ""
+    return f"{_format_size(speed)}/s"
+
+
 def _format_elapsed(seconds: Any) -> str:
     """
     将上传耗时格式化为易读文本（不足 1 秒单独提示）。
@@ -349,7 +403,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.11"
+    plugin_version = "0.5.12"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -377,6 +431,8 @@ class DelayedUpload115(_PluginBase):
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
     _state: Optional[Dict[str, Any]] = None
+    # 当前上传进度采样（路径、上次百分比、采样时间、速度）
+    _upload_track: Optional[Dict[str, Any]] = None
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -784,6 +840,66 @@ class DelayedUpload115(_PluginBase):
             },
         ]
 
+    def _upload_activity(self, path: str, size: int, now: float) -> Dict[str, Any]:
+        """
+        结合传输进度快照判断当前处于校验还是上传阶段，并计算已上传量与速度。
+
+        :param path: 本地文件绝对路径
+        :param size: 文件大小（字节）
+        :param now: 当前时间戳（秒）
+        :return: 阶段、百分比、已上传量与速度等展示字段
+        """
+        phase = "checking"
+        percent: Optional[float] = None
+        snapshot = _read_upload_progress(path)
+        if isinstance(snapshot, dict):
+            try:
+                value = float(snapshot.get("value") or 0)
+            except (TypeError, ValueError):
+                value = 0.0
+            if snapshot.get("enable"):
+                phase = "uploading"
+                percent = max(0.0, min(100.0, value))
+            elif value >= 100:
+                phase = "verifying"
+                percent = 100.0
+
+        percent_text = ""
+        uploaded_text = ""
+        speed_text = ""
+        if percent is not None:
+            percent_text = f"{min(100, round(percent))}%"
+            if size > 0:
+                uploaded = int(size * percent / 100)
+                uploaded_text = f"{_format_size(uploaded)} / {_format_size(size)}"
+        if phase == "uploading" and percent is not None and size > 0:
+            track = self._upload_track
+            if not isinstance(track, dict) or track.get("path") != path:
+                track = {"path": path, "percent": percent, "time": now, "speed": 0.0}
+                self._upload_track = track
+            else:
+                prev_percent = float(track.get("percent") or 0)
+                prev_time = float(track.get("time") or now)
+                if percent > prev_percent and now > prev_time:
+                    track["speed"] = (
+                        (percent - prev_percent) / 100.0 * size / (now - prev_time)
+                    )
+                    track["percent"] = percent
+                    track["time"] = now
+            speed_text = _format_speed(track.get("speed"))
+
+        phase_label, phase_tone, phase_note = _UPLOAD_PHASE_META[phase]
+        return {
+            "phase": phase,
+            "phase_label": phase_label,
+            "phase_tone": phase_tone,
+            "phase_note": phase_note,
+            "percent": None if percent is None else round(percent, 1),
+            "percent_text": percent_text,
+            "uploaded_text": uploaded_text,
+            "speed_text": speed_text,
+        }
+
     def api_state(self) -> Dict[str, Any]:
         """
         返回前端详情页所需的运行状态快照（文本已在后端格式化）。
@@ -953,10 +1069,19 @@ class DelayedUpload115(_PluginBase):
             dest_folder = PurePosixPath(cur_target)
             if self._keep_structure and cur_rel:
                 dest_folder = dest_folder / cur_rel
+            cur_size = int(current.get("size") or 0)
+            if cur_size <= 0:
+                try:
+                    cur_size = current_path.stat().st_size
+                except OSError:
+                    cur_size = 0
+            activity = self._upload_activity(str(current.get("path")), cur_size, now)
             current_info = {
                 "name": current_path.name,
                 "dest": (dest_folder / current_path.name).as_posix(),
                 "elapsed": _format_duration(now - started),
+                "size_text": _format_size(cur_size) if cur_size > 0 else "",
+                **activity,
             }
 
         return {
@@ -1526,11 +1651,14 @@ class DelayedUpload115(_PluginBase):
         state["current"] = {
             "path": path,
             "name": local_path.name,
-            "started": now,
+            "started": time.time(),
+            "size": stat.st_size,
             "root": root_str,
             "rel_parent": rel_parent,
             "target": target_folder,
         }
+        self._upload_track = None
+        _reset_upload_progress(path)
         self.save_data(_STATE_KEY, state)
 
         upload_started = time.time()

@@ -107,6 +107,22 @@ const heroSub = computed(() => {
   return parts.join(' · ') || '等待首次扫描'
 })
 
+const currentHasPercent = computed(() => state.value?.current?.percent != null)
+
+const uploadingDestText = computed(() => {
+  const cur = state.value?.current
+  if (!cur) return ''
+  if (cur.phase === 'checking') return `校验后上传至 ${cur.dest}`
+  if (cur.phase === 'verifying') return `已上传至 ${cur.dest}，等待 115 校验`
+  return `正在上传至 ${cur.dest}`
+})
+
+const currentProgressStyle = computed(() => {
+  const percent = state.value?.current?.percent
+  if (percent == null) return {}
+  return { width: `${Math.max(0, Math.min(100, Number(percent)))}%` }
+})
+
 const canScan = computed(
   () => Boolean(state.value?.enabled) && (state.value?.mappings?.length || 0) > 0,
 )
@@ -152,16 +168,28 @@ async function scanNow() {
   }
 }
 
+function pollDelay() {
+  return state.value?.current ? 1500 : 5000
+}
+
+function schedulePoll() {
+  if (disposed || pollTimer) return
+  pollTimer = window.setTimeout(async () => {
+    pollTimer = null
+    if (!disposed && !document.hidden) {
+      await loadState({ quiet: true })
+    }
+    schedulePoll()
+  }, pollDelay())
+}
+
 function startPolling() {
-  if (pollTimer) return
-  pollTimer = window.setInterval(() => {
-    if (!document.hidden && !disposed) void loadState({ quiet: true })
-  }, 5000)
+  schedulePoll()
 }
 
 function stopPolling() {
   if (!pollTimer) return
-  window.clearInterval(pollTimer)
+  window.clearTimeout(pollTimer)
   pollTimer = null
 }
 
@@ -305,18 +333,61 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section v-if="state.current" class="du-card du-uploading" aria-live="polite">
+      <section
+        v-if="state.current"
+        class="du-card du-uploading"
+        :class="'du-uploading--' + (state.current.phase || 'uploading')"
+        aria-live="polite"
+      >
         <div class="du-uploading-head">
-          <span class="du-chip du-chip--info">
-            <VIcon icon="mdi-upload" size="13" aria-hidden="true" />
-            <span>正在上传</span>
+          <span class="du-chip" :class="'du-chip--' + (state.current.phase_tone || 'info')">
+            <VIcon
+              :icon="state.current.phase === 'uploading' || !state.current.phase ? 'mdi-upload' : 'mdi-shield-check-outline'"
+              size="13"
+              aria-hidden="true"
+            />
+            <span>{{ state.current.phase_label || '正在上传' }}</span>
           </span>
           <span class="du-uploading-time">已用时 {{ state.current.elapsed }}</span>
         </div>
-        <div class="du-uploading-name">{{ state.current.name }}</div>
-        <div class="du-uploading-dest">正在上传至 {{ state.current.dest }}</div>
-        <div class="du-progress" role="progressbar" aria-label="上传中">
-          <span class="du-progress-bar"></span>
+        <div class="du-uploading-name">
+          <span class="du-uploading-filename">{{ state.current.name }}</span>
+          <span v-if="state.current.size_text" class="du-uploading-size">
+            {{ state.current.size_text }}
+          </span>
+        </div>
+        <div class="du-uploading-dest">{{ uploadingDestText }}</div>
+        <div
+          class="du-progress"
+          :class="{
+            'du-progress--determinate': currentHasPercent,
+            'du-progress--verifying': state.current.phase === 'verifying',
+          }"
+          role="progressbar"
+          :aria-label="state.current.phase_label || '正在上传'"
+          :aria-valuemin="currentHasPercent ? 0 : undefined"
+          :aria-valuemax="currentHasPercent ? 100 : undefined"
+          :aria-valuenow="currentHasPercent ? state.current.percent : undefined"
+        >
+          <span class="du-progress-bar" :style="currentProgressStyle"></span>
+        </div>
+        <div class="du-uploading-foot">
+          <span class="du-uploading-amount">
+            <template v-if="currentHasPercent">
+              <strong v-if="state.current.percent_text" class="du-uploading-percent">
+                {{ state.current.percent_text }}
+              </strong>
+              <span v-if="state.current.uploaded_text">{{ state.current.uploaded_text }}</span>
+            </template>
+            <span v-else>{{ state.current.phase_note || '正在校验文件，完成后开始上传' }}</span>
+          </span>
+          <span v-if="state.current.speed_text" class="du-uploading-speed">
+            <VIcon icon="mdi-speedometer" size="14" aria-hidden="true" />
+            <span>{{ state.current.speed_text }}</span>
+          </span>
+          <span v-else-if="state.current.phase === 'verifying' && state.current.phase_note" class="du-uploading-note">
+            {{ state.current.phase_note }}
+          </span>
         </div>
       </section>
 
