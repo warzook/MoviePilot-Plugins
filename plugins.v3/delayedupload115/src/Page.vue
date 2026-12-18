@@ -75,16 +75,16 @@ const tabs = computed(() => {
       count: data.queue?.length || 0,
     },
     {
-      key: 'failed',
-      label: '失败',
-      icon: 'mdi-alert-circle-outline',
-      count: data.failed_files?.length || 0,
-    },
-    {
       key: 'history',
       label: '历史',
       icon: 'mdi-history',
       count: data.history_total || 0,
+    },
+    {
+      key: 'failed',
+      label: '失败',
+      icon: 'mdi-alert-circle-outline',
+      count: data.failed_files?.length || 0,
     },
     {
       key: 'config',
