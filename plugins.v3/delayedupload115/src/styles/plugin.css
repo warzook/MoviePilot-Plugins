@@ -694,16 +694,46 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 999px;
-  background: var(--du-tile);
-  color: var(--du-ink-3);
+  background: var(--du-tab-count-soft, var(--du-tile));
+  color: var(--du-tab-count, var(--du-ink-3));
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
-.du-tab--active .du-tab-count {
-  background: var(--du-accent-soft);
-  color: var(--du-accent);
+.du-tab-count--queue {
+  --du-tab-count: var(--du-accent);
+  --du-tab-count-soft: var(--du-accent-soft);
+}
+
+.du-tab-count--history {
+  --du-tab-count: rgb(var(--v-theme-info, 37, 99, 235));
+  --du-tab-count-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.12);
+}
+
+.du-tab-count--failed {
+  --du-tab-count: rgb(var(--v-theme-error, 220, 38, 38));
+  --du-tab-count-soft: rgba(var(--v-theme-error, 220, 38, 38), 0.12);
+}
+
+.du-tab-count--config {
+  --du-tab-count: rgb(var(--v-theme-warning, 217, 119, 6));
+  --du-tab-count-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.14);
+}
+
+.du-shell.du-dark .du-tab-count--history {
+  --du-tab-count: #93c5fd;
+  --du-tab-count-soft: rgba(147, 197, 253, 0.18);
+}
+
+.du-shell.du-dark .du-tab-count--failed {
+  --du-tab-count: #fca5a5;
+  --du-tab-count-soft: rgba(252, 165, 165, 0.18);
+}
+
+.du-shell.du-dark .du-tab-count--config {
+  --du-tab-count: #fcd34d;
+  --du-tab-count-soft: rgba(252, 211, 77, 0.18);
 }
 
 /* 列表卡片 */

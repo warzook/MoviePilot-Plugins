@@ -332,7 +332,9 @@ onBeforeUnmount(() => {
             aria-hidden="true"
           />
           <span>{{ tab.label }}</span>
-          <span v-if="tab.count > 0" class="du-tab-count">{{ tab.count }}</span>
+          <span v-if="tab.count > 0" :class="['du-tab-count', 'du-tab-count--' + tab.key]">
+            {{ tab.count }}
+          </span>
         </button>
       </nav>
 
