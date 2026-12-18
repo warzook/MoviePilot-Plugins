@@ -805,6 +805,50 @@
   opacity: 0.55;
 }
 
+/* 上传时间（队列关键参数） */
+.du-eta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 2px;
+  color: var(--du-eta-ink, var(--du-ink));
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.du-eta-icon {
+  color: inherit;
+  opacity: 0.9;
+}
+
+.du-eta--info {
+  --du-eta-ink: rgb(var(--v-theme-info, 29, 78, 216));
+}
+
+.du-eta--warning {
+  --du-eta-ink: rgb(var(--v-theme-warning, 180, 83, 9));
+}
+
+.du-eta--success {
+  --du-eta-ink: rgb(var(--v-theme-success, 21, 128, 61));
+}
+
+.du-shell.du-dark .du-eta--info {
+  --du-eta-ink: #93c5fd;
+}
+
+.du-shell.du-dark .du-eta--warning {
+  --du-eta-ink: #fcd34d;
+}
+
+.du-shell.du-dark .du-eta--success {
+  --du-eta-ink: #6ee7a0;
+}
+
 /* 语义胶囊 */
 .du-chip {
   display: inline-flex;

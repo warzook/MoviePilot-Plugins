@@ -350,9 +350,11 @@ onBeforeUnmount(() => {
               <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
             </div>
             <div class="du-item-meta">
+              <span class="du-eta" :class="'du-eta--' + item.status_tone">
+                <VIcon icon="mdi-clock-outline" size="14" class="du-eta-icon" aria-hidden="true" />
+                <span>{{ item.due }}</span>
+              </span>
               <span>{{ item.size }}</span>
-              <span class="du-dot-sep">·</span>
-              <span>{{ item.due }}</span>
               <template v-if="item.retry !== '—'">
                 <span class="du-dot-sep">·</span>
                 <span>重试 {{ item.retry }}</span>
