@@ -145,7 +145,7 @@ onMounted(() => {
       </div>
       <div class="du-topbar-actions">
         <button type="button" class="du-btn du-btn--line" @click="emit('switch')">
-          <VIcon icon="mdi-database-eye-outline" size="16" aria-hidden="true" />
+          <VIcon icon="mdi-database-eye-outline" size="16" class="du-btn-icon du-btn-icon--view" aria-hidden="true" />
           <span>详情页</span>
         </button>
         <button
@@ -156,7 +156,7 @@ onMounted(() => {
           title="关闭"
           @click="emit('close')"
         >
-          <VIcon icon="mdi-close" size="18" aria-hidden="true" />
+          <VIcon icon="mdi-close" size="18" class="du-btn-icon du-btn-icon--close" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -339,7 +339,7 @@ onMounted(() => {
 
     <footer class="du-sticky-footer">
       <button type="button" class="du-btn du-btn--line" @click="emit('switch')">
-        <VIcon icon="mdi-database-eye-outline" size="16" aria-hidden="true" />
+        <VIcon icon="mdi-database-eye-outline" size="16" class="du-btn-icon du-btn-icon--view" aria-hidden="true" />
         <span>查看数据</span>
       </button>
       <div class="du-footer-right">

@@ -211,7 +211,7 @@ onBeforeUnmount(() => {
           title="刷新状态"
           @click="loadState()"
         >
-          <VIcon icon="mdi-refresh" size="16" aria-hidden="true" />
+          <VIcon icon="mdi-refresh" size="16" class="du-btn-icon du-btn-icon--refresh" aria-hidden="true" />
           <span>刷新</span>
         </button>
         <button
@@ -221,7 +221,7 @@ onBeforeUnmount(() => {
           title="打开设置"
           @click="emit('switch')"
         >
-          <VIcon icon="mdi-cog-outline" size="16" aria-hidden="true" />
+          <VIcon icon="mdi-cog-outline" size="16" class="du-btn-icon du-btn-icon--settings" aria-hidden="true" />
           <span>设置</span>
         </button>
         <button
@@ -232,7 +232,7 @@ onBeforeUnmount(() => {
           title="关闭"
           @click="emit('close')"
         >
-          <VIcon icon="mdi-close" size="18" aria-hidden="true" />
+          <VIcon icon="mdi-close" size="18" class="du-btn-icon du-btn-icon--close" aria-hidden="true" />
         </button>
       </div>
     </header>
@@ -325,7 +325,12 @@ onBeforeUnmount(() => {
           :aria-selected="activeTab === tab.key"
           @click="activeTab = tab.key"
         >
-          <VIcon :icon="tab.icon" size="16" class="du-tab-icon" aria-hidden="true" />
+          <VIcon
+            :icon="tab.icon"
+            size="16"
+            :class="['du-tab-icon', 'du-tab-icon--' + tab.key]"
+            aria-hidden="true"
+          />
           <span>{{ tab.label }}</span>
           <span v-if="tab.count > 0" class="du-tab-count">{{ tab.count }}</span>
         </button>

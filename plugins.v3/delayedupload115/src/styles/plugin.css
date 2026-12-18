@@ -260,6 +260,38 @@
   padding: 0;
 }
 
+.du-btn-icon {
+  color: var(--du-btn-icon, currentColor);
+}
+
+.du-btn-icon--refresh {
+  --du-btn-icon: var(--du-accent);
+}
+
+.du-btn-icon--settings {
+  --du-btn-icon: rgb(var(--v-theme-warning, 217, 119, 6));
+}
+
+.du-btn-icon--view {
+  --du-btn-icon: rgb(var(--v-theme-info, 37, 99, 235));
+}
+
+.du-btn-icon--close {
+  --du-btn-icon: rgb(var(--v-theme-error, 220, 38, 38));
+}
+
+.du-shell.du-dark .du-btn-icon--settings {
+  --du-btn-icon: #fcd34d;
+}
+
+.du-shell.du-dark .du-btn-icon--view {
+  --du-btn-icon: #93c5fd;
+}
+
+.du-shell.du-dark .du-btn-icon--close {
+  --du-btn-icon: #fca5a5;
+}
+
 .du-link {
   border: 0;
   padding: 0;
@@ -611,6 +643,42 @@
   background: var(--du-card);
   color: var(--du-ink);
   box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+}
+
+.du-tab-icon {
+  color: var(--du-tab-icon, currentColor);
+}
+
+.du-tab:not(.du-tab--active) .du-tab-icon {
+  opacity: 0.8;
+}
+
+.du-tab-icon--queue {
+  --du-tab-icon: var(--du-accent);
+}
+
+.du-tab-icon--history {
+  --du-tab-icon: rgb(var(--v-theme-info, 37, 99, 235));
+}
+
+.du-tab-icon--failed {
+  --du-tab-icon: rgb(var(--v-theme-error, 220, 38, 38));
+}
+
+.du-tab-icon--config {
+  --du-tab-icon: rgb(var(--v-theme-warning, 217, 119, 6));
+}
+
+.du-shell.du-dark .du-tab-icon--history {
+  --du-tab-icon: #93c5fd;
+}
+
+.du-shell.du-dark .du-tab-icon--failed {
+  --du-tab-icon: #fca5a5;
+}
+
+.du-shell.du-dark .du-tab-icon--config {
+  --du-tab-icon: #fcd34d;
 }
 
 .du-dark .du-tab--active {
