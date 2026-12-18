@@ -1667,3 +1667,84 @@ def test_rapid_only_client_without_api_reports_failure(plugin_factory, tmp_path)
     item = store["state"]["pending"][str(target)]
     assert item["attempts"] == 1
     assert item["last_error"] == "当前 115 存储客户端不支持只秒传"
+
+
+def test_reinit_while_uploading_keeps_two_workers(
+    plugin_factory, tmp_path, monkeypatch
+):
+    """配置热更新（再次 init_plugin）不应新建上传线程池，并发上限仍为 2 且结果不丢失。"""
+    import threading
+
+    lock = threading.Lock()
+    release = threading.Event()
+    running = {"names": set(), "peak": 0}
+
+    class BlockingFakeU115(FakeU115):
+        def upload(self, dir_item, local_path: Path, name: str):
+            with lock:
+                running["names"].add(name)
+                running["peak"] = max(running["peak"], len(running["names"]))
+            try:
+                release.wait(5)
+                return super().upload(dir_item, local_path, name)
+            finally:
+                with lock:
+                    running["names"].discard(name)
+
+    fake = BlockingFakeU115()
+    for name in ("a.mkv", "b.mkv", "c.mkv", "d.mkv"):
+        write_file(tmp_path / name, b"x", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    plugin._sync_uploads = False
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)  # a、b 开始上传，c、d 排队
+
+    for _ in range(200):
+        if len(plugin._active_uploads or {}) == 2:
+            break
+        time.sleep(0.01)
+    assert len(plugin._active_uploads) == 2
+
+    # 模拟保存配置触发的热更新：保留原线程池与排队任务
+    executor_before = plugin._upload_executor
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "delay_minutes": 1,
+            "stable_seconds": 0,
+            "scan_interval_minutes": 1,
+            "keep_structure": True,
+            "delete_after_upload": False,
+            "upload_existing": True,
+        }
+    )
+    assert plugin._upload_executor is executor_before
+    time.sleep(0.1)
+    assert running["peak"] == 2
+    assert len(plugin._active_uploads) == 2
+
+    release.set()
+    assert _wait_uploads(plugin)
+    assert sorted(item["name"] for item in fake.uploaded) == [
+        "a.mkv",
+        "b.mkv",
+        "c.mkv",
+        "d.mkv",
+    ]
+    assert running["peak"] == 2
+    state = store["state"]
+    assert state["pending"] == {}
+    assert sorted(item["name"] for item in state["history"]) == [
+        "a.mkv",
+        "b.mkv",
+        "c.mkv",
+        "d.mkv",
+    ]
+    assert all(item["action"] == "uploaded" for item in state["history"])

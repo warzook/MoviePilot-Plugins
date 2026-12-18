@@ -409,7 +409,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.18"
+    plugin_version = "0.5.19"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -455,6 +455,8 @@ class DelayedUpload115(_PluginBase):
     _active_uploads: Optional[Dict[str, Dict[str, Any]]] = None
     # 每个上传文件的速度采样：path -> {percent, time, speed}
     _speed_tracks: Optional[Dict[str, Dict[str, Any]]] = None
+    # 上传运行时代次：stop_service 时递增，旧任务完成后不再写入状态
+    _upload_generation: int = 0
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -462,7 +464,8 @@ class DelayedUpload115(_PluginBase):
 
         :param config: 插件配置字典
         """
-        self.stop_service()
+        # 配置热更新时保留进行中的上传运行态（线程池、排队任务与进度跟踪），
+        # 避免重复创建上传线程池导致并发数超过上限、同一文件被重复上传
         config = config or {}
         self._enabled = _as_bool(config.get("enabled"))
         raw_mappings = str(config.get("monitor_mappings") or "").strip()
@@ -498,17 +501,26 @@ class DelayedUpload115(_PluginBase):
         self._onlyonce = _as_bool(config.get("onlyonce"))
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
-        self._scan_lock = threading.Lock()
-        self._state_lock = threading.RLock()
-        self._upload_lock = threading.Lock()
-        self._inflight = {}
-        self._notice_events = []
-        self._upload_executor = ThreadPoolExecutor(
-            max_workers=_MAX_CONCURRENT_UPLOADS, thread_name_prefix="du115-upload"
-        )
-        self._active_uploads = {}
-        self._speed_tracks = {}
-        self._state = self._load_state() if self._mappings else None
+        if self._scan_lock is None:
+            self._scan_lock = threading.Lock()
+        if self._state_lock is None:
+            self._state_lock = threading.RLock()
+        if self._upload_lock is None:
+            self._upload_lock = threading.Lock()
+        if self._inflight is None:
+            self._inflight = {}
+        if self._notice_events is None:
+            self._notice_events = []
+        if self._active_uploads is None:
+            self._active_uploads = {}
+        if self._speed_tracks is None:
+            self._speed_tracks = {}
+        if self._upload_executor is None:
+            self._upload_executor = ThreadPoolExecutor(
+                max_workers=_MAX_CONCURRENT_UPLOADS, thread_name_prefix="du115-upload"
+            )
+        with self._state_lock:
+            self._state = self._load_state() if self._mappings else None
         for mapping in self._mappings:
             local_dir = mapping["local"]
             if local_dir and not Path(local_dir).is_absolute():
@@ -1351,10 +1363,12 @@ class DelayedUpload115(_PluginBase):
         停止插件运行：清除内存状态与运行标志，不中断已开始上传的文件。
         """
         self._enabled = False
+        self._upload_generation += 1
         self._state = None
         executor = self._upload_executor
         if executor is not None:
-            executor.shutdown(wait=False)
+            # 取消尚未开始的排队任务；已开始的上传让其自然结束（不再写回状态）
+            executor.shutdown(wait=False, cancel_futures=True)
             self._upload_executor = None
         inflight = self._inflight
         if isinstance(inflight, dict):
@@ -1759,6 +1773,7 @@ class DelayedUpload115(_PluginBase):
         # 后续扫描仍可继续提交新到期文件；上传结果由工作线程回写，通知在下轮扫描合并发送。
         submitted: List[Tuple[str, Any]] = []
         executor = self._upload_executor
+        generation = self._upload_generation
         for path in due_paths:
             item = pending.get(path)
             if not isinstance(item, dict):
@@ -1766,7 +1781,12 @@ class DelayedUpload115(_PluginBase):
             inflight[path] = item
             if executor is not None:
                 submitted.append(
-                    (path, executor.submit(self._run_upload_job, path, item, state))
+                    (
+                        path,
+                        executor.submit(
+                            self._run_upload_job, path, item, state, generation
+                        ),
+                    )
                 )
             else:
                 result = self._perform_upload(path, item)
@@ -2049,26 +2069,51 @@ class DelayedUpload115(_PluginBase):
         return event
 
     def _run_upload_job(
-        self, path: str, item: Dict[str, Any], state: Dict[str, Any]
+        self,
+        path: str,
+        item: Dict[str, Any],
+        state: Dict[str, Any],
+        generation: Optional[int] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         上传执行器任务：上传单个文件并在异步模式下应用结果。
 
         :param path: 本地文件绝对路径
         :param item: 待上传条目
-        :param state: 插件状态字典
+        :param state: 插件状态字典（提交时引用，应用结果时优先使用当前状态）
+        :param generation: 提交任务时的上传运行时代次，用于丢弃停止后的过期结果
         :return: 同步模式（测试）下返回上传结果，异步模式返回 None
         """
+        if generation is not None and generation != self._upload_generation:
+            inflight = self._inflight
+            if isinstance(inflight, dict):
+                inflight.pop(path, None)
+            return None
         result = self._perform_upload(path, item)
         if self._sync_uploads:
             return result
         now = time.time()
+
+        def _apply() -> None:
+            if generation is not None and generation != self._upload_generation:
+                # 插件已停止或重新加载：丢弃过期结果（文件仍留在待上传队列，后续会重新处理）
+                inflight = self._inflight
+                if isinstance(inflight, dict):
+                    inflight.pop(path, None)
+                return
+            current_state = self._state if isinstance(self._state, dict) else state
+            current_item = item
+            pending = current_state.get("pending") if isinstance(current_state, dict) else None
+            if isinstance(pending, dict) and isinstance(pending.get(path), dict):
+                current_item = pending[path]
+            self._finish_upload_job(path, current_item, current_state, result, now)
+
         lock = self._state_lock
         if lock is None:
-            self._finish_upload_job(path, item, state, result, now)
+            _apply()
         else:
             with lock:
-                self._finish_upload_job(path, item, state, result, now)
+                _apply()
         return None
 
     def _finish_upload_job(
