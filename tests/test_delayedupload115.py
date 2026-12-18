@@ -175,6 +175,7 @@ def write_file(path: Path, data: bytes = b"data", mtime: Optional[float] = None)
 @pytest.fixture()
 def plugin_factory(monkeypatch, tmp_path):
     """构造带内存状态存储的插件实例。"""
+    created = []
 
     def _make(fake: FakeU115, **overrides):
         plugin = mod.DelayedUpload115.__new__(mod.DelayedUpload115)
@@ -202,9 +203,16 @@ def plugin_factory(monkeypatch, tmp_path):
         }
         config.update(overrides)
         plugin.init_plugin(config)
+        # 默认同步等待本轮上传完成，保证既有断言顺序稳定；并发与异步用例单独关闭
+        plugin._sync_uploads = True
+        created.append(plugin)
         return plugin, store
 
-    return _make
+    yield _make
+    for plugin in created:
+        executor = getattr(plugin, "_upload_executor", None)
+        if executor is not None:
+            executor.shutdown(wait=False)
 
 
 def test_baseline_and_delayed_upload(plugin_factory, tmp_path):
@@ -1370,3 +1378,137 @@ def test_state_api_lists_concurrent_uploads(plugin_factory, monkeypatch):
         plugin._unregister_active_upload("/downloads/b.mkv")
     assert plugin.api_state()["data"]["currents"] == []
     assert plugin.api_state()["data"]["current"] is None
+
+
+def _wait_uploads(plugin, timeout: float = 3.0) -> bool:
+    """轮询等待异步上传任务全部结束。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        inflight = getattr(plugin, "_inflight", None)
+        if not inflight:
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_async_uploads_keep_consuming_new_due_files(
+    plugin_factory, tmp_path, monkeypatch
+):
+    """生产异步模式下，上传进行中时新一轮扫描仍可提交新到期文件，持续 2 并发。"""
+    import threading
+
+    lock = threading.Lock()
+    both_running = threading.Event()
+    release = threading.Event()
+    running = {"names": [], "peak": 0}
+
+    class BlockingFakeU115(FakeU115):
+        def upload(self, dir_item, local_path: Path, name: str):
+            with lock:
+                running["names"].append(name)
+                running["peak"] = max(running["peak"], len(running["names"]))
+                if len(running["names"]) >= 2:
+                    both_running.set()
+            try:
+                release.wait(3)
+                return super().upload(dir_item, local_path, name)
+            finally:
+                with lock:
+                    running["names"].remove(name)
+
+    fake = BlockingFakeU115()
+    for name in ("a.mkv", "b.mkv", "c.mkv"):
+        write_file(tmp_path / name, b"x", mtime=1000)
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
+    )
+    plugin._sync_uploads = False
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+
+    plugin._scan_once(2000)  # 首次发现，进入观察
+    plugin._scan_once(2100)  # 进入待上传，due_at=2160
+    pending = plugin._state["pending"]
+    pending[str(tmp_path / "a.mkv")]["due_at"] = 2160
+    pending[str(tmp_path / "b.mkv")]["due_at"] = 2170
+    pending[str(tmp_path / "c.mkv")]["due_at"] = 2171
+
+    plugin._scan_once(2160)  # 只提交 a，扫描立即返回不等待上传
+    assert len(plugin._inflight) == 1
+    assert sent == []
+
+    plugin._scan_once(2170)  # a 仍在上传时，新一轮扫描提交 b 并行上传
+    assert both_running.wait(3), "两个文件应同时处于上传中"
+    assert len(plugin._active_uploads) == 2
+    assert set(plugin._active_uploads) == {
+        str(tmp_path / "a.mkv"),
+        str(tmp_path / "b.mkv"),
+    }
+
+    plugin._scan_once(2171)  # c 到期但两个槽位占满：进入排队，不重复提交 a/b
+    assert len(plugin._inflight) == 3
+    assert len(plugin._active_uploads) == 2
+    assert running["peak"] == 2
+
+    release.set()
+    assert _wait_uploads(plugin)
+    assert sorted(item["name"] for item in fake.uploaded) == ["a.mkv", "b.mkv", "c.mkv"]
+    assert running["peak"] == 2
+
+    plugin._scan_once(3000)  # 下一轮扫描合并推送本轮完成的上传事件
+    assert len(sent) == 1
+    assert sent[0]["template_vars"]["uploaded"] == 3
+    assert plugin._state["pending"] == {}
+
+
+def test_state_api_lists_two_active_async_uploads(plugin_factory, tmp_path, monkeypatch):
+    """异步上传时状态接口能同时反映两个正在上传的文件与进度信息。"""
+    import threading
+
+    lock = threading.Lock()
+    both_running = threading.Event()
+    release = threading.Event()
+    running = []
+
+    class BarrierFakeU115(FakeU115):
+        def upload(self, dir_item, local_path: Path, name: str):
+            with lock:
+                running.append(name)
+                if len(running) >= 2:
+                    both_running.set()
+            try:
+                release.wait(5)
+                return super().upload(dir_item, local_path, name)
+            finally:
+                with lock:
+                    if name in running:
+                        running.remove(name)
+
+    fake = BarrierFakeU115()
+    for name in ("a.mkv", "b.mkv"):
+        write_file(tmp_path / name, b"x", mtime=1000)
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+    plugin._sync_uploads = False
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    try:
+        assert both_running.wait(3)
+        for _ in range(100):
+            if len(plugin._active_uploads or {}) == 2:
+                break
+            time.sleep(0.01)
+        data = plugin.api_state()["data"]
+        assert {item["name"] for item in data["currents"]} == {"a.mkv", "b.mkv"}
+        assert data["current"] == data["currents"][0]
+        assert all(item["phase"] == "checking" for item in data["currents"])
+    finally:
+        release.set()
+        assert _wait_uploads(plugin)
+    assert plugin.api_state()["data"]["currents"] == []

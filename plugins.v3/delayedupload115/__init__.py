@@ -406,7 +406,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.14"
+    plugin_version = "0.5.16"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -434,6 +434,16 @@ class DelayedUpload115(_PluginBase):
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
     _state: Optional[Dict[str, Any]] = None
+    # 状态读写锁：扫描线程与上传工作线程互斥修改 state
+    _state_lock: Optional[threading.RLock] = None
+    # 已提交上传（含排队中）尚未结束：path -> 待上传条目
+    _inflight: Optional[Dict[str, Dict[str, Any]]] = None
+    # 上传完成事件缓冲：每轮扫描时合并推送一条通知
+    _notice_events: Optional[List[Dict[str, Any]]] = None
+    # 持久上传执行器（最多同时上传 _MAX_CONCURRENT_UPLOADS 个）
+    _upload_executor: Optional[ThreadPoolExecutor] = None
+    # 同步上传模式（测试用）：提交后等待本轮任务完成并按到期顺序应用结果
+    _sync_uploads: bool = False
     # 上传线程安全保护与运行态跟踪
     _upload_lock: Optional[threading.Lock] = None
     # 正在上传中的文件：path -> {path, name, started, size, root, rel_parent, target}
@@ -483,7 +493,13 @@ class DelayedUpload115(_PluginBase):
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
         self._scan_lock = threading.Lock()
+        self._state_lock = threading.RLock()
         self._upload_lock = threading.Lock()
+        self._inflight = {}
+        self._notice_events = []
+        self._upload_executor = ThreadPoolExecutor(
+            max_workers=_MAX_CONCURRENT_UPLOADS, thread_name_prefix="du115-upload"
+        )
         self._active_uploads = {}
         self._speed_tracks = {}
         self._state = self._load_state() if self._mappings else None
@@ -1327,6 +1343,17 @@ class DelayedUpload115(_PluginBase):
         """
         self._enabled = False
         self._state = None
+        executor = self._upload_executor
+        if executor is not None:
+            executor.shutdown(wait=False)
+            self._upload_executor = None
+        inflight = self._inflight
+        if isinstance(inflight, dict):
+            inflight.clear()
+        events = self._notice_events
+        if isinstance(events, list):
+            events.clear()
+        self._clear_upload_state()
 
     @staticmethod
     def get_render_mode() -> Tuple[str, str]:
@@ -1518,9 +1545,23 @@ class DelayedUpload115(_PluginBase):
 
     def _scan_once(self, now: float) -> None:
         """
-        执行一轮扫描：按目录映射发现新文件、推进稳定/延迟状态、上传到期文件并持久化状态。
+        执行一轮扫描：按目录映射发现新文件、推进稳定/延迟状态、提交到期文件上传并合并推送通知。
 
         :param now: 当前时间戳（秒），便于测试注入
+        """
+        lock = self._state_lock
+        if lock is None:
+            self._scan_once_locked(now)
+        else:
+            with lock:
+                self._scan_once_locked(now)
+        self._flush_upload_notifications(now)
+
+    def _scan_once_locked(self, now: float) -> None:
+        """
+        持状态锁执行扫描与上传任务提交。
+
+        :param now: 当前时间戳（秒）
         """
         state = self._state
         if not isinstance(state, dict):
@@ -1689,45 +1730,47 @@ class DelayedUpload115(_PluginBase):
                     "first_seen": now,
                 }
 
-        # 处理到期的待上传文件（跳过暂时不可访问目录中的条目）
+        # 处理到期的待上传文件（跳过暂时不可访问目录中的条目与已提交上传中的条目）
+        inflight = self._inflight if isinstance(self._inflight, dict) else {}
         due_paths = sorted(
             (
                 path
                 for path, item in pending.items()
-                if path in files and float(item.get("due_at", 0)) <= now
+                if path in files
+                and float(item.get("due_at", 0)) <= now
+                and path not in inflight
             ),
             key=lambda path: float(pending[path].get("due_at", 0)),
         )
-        # 本轮到期文件按到期时间顺序上传，最多同时并发 2 个；整批结束后合并推送一条通知
-        events: List[Dict[str, Any]] = []
-        if due_paths:
-            workers = min(_MAX_CONCURRENT_UPLOADS, len(due_paths))
-            if workers <= 1:
-                results = [
-                    (path, self._perform_upload(path, pending[path]))
-                    for path in due_paths
-                ]
-            else:
-                with ThreadPoolExecutor(
-                    max_workers=workers, thread_name_prefix="du115-upload"
-                ) as pool:
-                    futures = {
-                        path: pool.submit(self._perform_upload, path, pending[path])
-                        for path in due_paths
-                    }
-                    results = [(path, futures[path].result()) for path in due_paths]
-            for path, result in results:
-                event = self._apply_upload_result(
-                    path, pending[path], state, result, now
-                )
-                if event:
-                    events.append(event)
-
         state["last_scan"] = now
         state["last_error"] = "；".join(errors)
+
+        # 到期文件提交到持久上传执行器（最多同时 2 个），扫描线程不再等待上传结束，
+        # 后续扫描仍可继续提交新到期文件；上传结果由工作线程回写，通知在下轮扫描合并发送。
+        submitted: List[Tuple[str, Any]] = []
+        executor = self._upload_executor
+        for path in due_paths:
+            item = pending.get(path)
+            if not isinstance(item, dict):
+                continue
+            inflight[path] = item
+            if executor is not None:
+                submitted.append(
+                    (path, executor.submit(self._run_upload_job, path, item, state))
+                )
+            else:
+                result = self._perform_upload(path, item)
+                self._finish_upload_job(path, item, state, result, now)
+        if self._sync_uploads and submitted:
+            # 同步模式（测试）：等待本轮任务完成后按到期顺序应用结果
+            results = [
+                (path, pending.get(path), future.result())
+                for path, future in submitted
+            ]
+            for path, item, result in results:
+                if isinstance(item, dict):
+                    self._finish_upload_job(path, item, state, result, now)
         self.save_data(_STATE_KEY, state)
-        if events:
-            self._notify_scan_results(events, state, now)
 
     def _list_files(self, root: Path) -> Dict[str, Dict[str, Any]]:
         """
@@ -1994,6 +2037,80 @@ class DelayedUpload115(_PluginBase):
                 )
         self.save_data(_STATE_KEY, state)
         return event
+
+    def _run_upload_job(
+        self, path: str, item: Dict[str, Any], state: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """
+        上传执行器任务：上传单个文件并在异步模式下应用结果。
+
+        :param path: 本地文件绝对路径
+        :param item: 待上传条目
+        :param state: 插件状态字典
+        :return: 同步模式（测试）下返回上传结果，异步模式返回 None
+        """
+        result = self._perform_upload(path, item)
+        if self._sync_uploads:
+            return result
+        now = time.time()
+        lock = self._state_lock
+        if lock is None:
+            self._finish_upload_job(path, item, state, result, now)
+        else:
+            with lock:
+                self._finish_upload_job(path, item, state, result, now)
+        return None
+
+    def _finish_upload_job(
+        self,
+        path: str,
+        item: Dict[str, Any],
+        state: Dict[str, Any],
+        result: Optional[Dict[str, Any]],
+        now: float,
+    ) -> None:
+        """
+        应用上传结果并将事件写入通知缓冲（调用方需持有状态锁）。
+
+        :param path: 本地文件绝对路径
+        :param item: 待上传条目
+        :param state: 插件状态字典
+        :param result: `_perform_upload` 返回的结果
+        :param now: 当前时间戳（秒）
+        """
+        try:
+            event = self._apply_upload_result(path, item, state, result, now)
+            if event:
+                events = self._notice_events
+                if events is None:
+                    events = []
+                    self._notice_events = events
+                events.append(event)
+        finally:
+            inflight = self._inflight
+            if isinstance(inflight, dict):
+                inflight.pop(path, None)
+
+    def _flush_upload_notifications(self, now: float) -> None:
+        """
+        将已结束上传累积的事件合并为一条通知发送；无事件时不发送。
+
+        :param now: 当前时间戳（秒）
+        """
+        events: List[Dict[str, Any]] = []
+        lock = self._state_lock
+        if lock is None:
+            if self._notice_events:
+                events = list(self._notice_events)
+                self._notice_events.clear()
+        else:
+            with lock:
+                if self._notice_events:
+                    events = list(self._notice_events)
+                    self._notice_events.clear()
+        state = self._state
+        if events and isinstance(state, dict):
+            self._notify_scan_results(events, state, now)
 
     def _upload_to_115(
         self, local_path: Path, rel_parent: str, target_folder: Optional[str] = None
