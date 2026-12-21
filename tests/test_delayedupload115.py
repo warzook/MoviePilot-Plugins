@@ -780,6 +780,49 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert "接口限速" in labels
 
 
+def test_upload_starts_check_progress_before_preparation(
+    plugin_factory, monkeypatch, tmp_path
+):
+    """上传任务登记后立即开始校验进度，准备目录与查询期间卡片也能显示百分比。"""
+    plugin, _ = plugin_factory(FakeU115())
+    target = tmp_path / "movie.mkv"
+    target.write_bytes(b"data")
+    events = []
+
+    class RecordingHelper:
+        def start(self):
+            events.append("start")
+
+        def update(self, value=None, text=None, data=None):
+            events.append(("update", value, text))
+
+    def fake_start(path):
+        events.append("check_start")
+        return RecordingHelper()
+
+    monkeypatch.setattr(mod, "_start_check_progress", fake_start)
+    monkeypatch.setattr(
+        mod, "_reset_upload_progress", lambda path: events.append("reset")
+    )
+
+    def fake_upload(local_path, rel_parent, target_folder):
+        events.append("upload_to_115")
+        return "uploaded", "/待整理/movie.mkv"
+
+    monkeypatch.setattr(plugin, "_upload_to_115", fake_upload)
+    item = {
+        "size": 4,
+        "mtime": target.stat().st_mtime,
+        "root": str(tmp_path),
+        "rel_parent": "",
+    }
+    result = plugin._perform_upload(str(target), item)
+    assert result["status"] == "uploaded"
+    assert events[0] == "check_start"
+    assert events[-1] == "upload_to_115"
+    assert "reset" not in events
+
+
 def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path):
     """上传活动信息区分校验/上传/收尾校验，上传中按进度差值计算速度。"""
     plugin, _ = plugin_factory(FakeU115())

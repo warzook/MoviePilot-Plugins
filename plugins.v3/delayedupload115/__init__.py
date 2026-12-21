@@ -683,7 +683,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.38"
+    plugin_version = "0.5.39"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -2312,7 +2312,8 @@ class DelayedUpload115(_PluginBase):
                 "target": target_folder,
             }
         )
-        _reset_upload_progress(path)
+        # 登记活动上传后立即写入「校验 0%」，避免准备目录/检查存在性期间卡片没有百分比
+        _start_check_progress(path)
         upload_started = time.time()
         try:
             try:
