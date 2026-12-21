@@ -2134,3 +2134,42 @@ def test_notification_folds_large_status_groups(plugin_factory):
     )
     assert not any(getattr(block, "collapsed", False) for block in small.blocks)
     assert any(block.title == "成功0.mkv" for block in small.blocks)
+
+
+def test_wait_notes_use_hours_and_minutes(plugin_factory, monkeypatch, tmp_path):
+    """概览提示（最早约 / 风控冷却）超过 1 小时时同样显示「X 小时 Y 分钟」。"""
+    plugin, _ = plugin_factory(FakeU115())
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+    now = time.time()
+    monitor = tmp_path
+    plugin.save_data(
+        "state",
+        {
+            "monitor_dir": str(monitor),
+            "baseline_done": True,
+            "watching": {},
+            "pending": {
+                str(monitor / "a.mkv"): {
+                    "size": 1,
+                    "mtime": 1,
+                    "rel_parent": "",
+                    "due_at": now + 2 * 3600 + 15 * 60,
+                    "attempts": 0,
+                    "last_error": "",
+                }
+            },
+            "failed": {},
+            "processed": {},
+            "history": [],
+            "last_scan": now,
+            "last_error": "",
+        },
+    )
+    data = plugin.api_state()["data"]
+    assert data["metrics"]["pending_note"] == "最早约 2 小时 15 分钟后"
+
+    # 风控冷却剩余超过 1 小时
+    plugin._risk_pause_until = now + 90 * 60
+    data = plugin.api_state()["data"]
+    assert data["status"] == "cooldown"
+    assert "约 1 小时 30 分钟后恢复" in data["metrics"]["pending_note"]

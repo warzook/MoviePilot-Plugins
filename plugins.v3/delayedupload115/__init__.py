@@ -560,7 +560,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.31"
+    plugin_version = "0.5.32"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1352,8 +1352,9 @@ class DelayedUpload115(_PluginBase):
 
         pending_note = "暂无等待任务"
         if risk_paused:
-            remain_minutes = max(1, int((risk_pause_until - now + 59) // 60))
-            pending_note = f"115 风控冷却中，约 {remain_minutes} 分钟后恢复"
+            pending_note = (
+                f"115 风控冷却中，约 {_format_wait(max(60.0, risk_pause_until - now))}后恢复"
+            )
         elif pending:
             due_values = [
                 float(item.get("due_at", 0))
@@ -1364,7 +1365,7 @@ class DelayedUpload115(_PluginBase):
             if earliest <= 0:
                 pending_note = "已到期，等待下一轮扫描"
             else:
-                pending_note = f"最早约 {max(1, int((earliest + 59) // 60))} 分钟后"
+                pending_note = f"最早约 {_format_wait(max(60.0, earliest))}后"
 
 
         queue: List[Dict[str, Any]] = []
@@ -2002,7 +2003,7 @@ class DelayedUpload115(_PluginBase):
                 }
                 logger.info(
                     f"【115延迟上传】发现新文件 {Path(path).name}（{root_str}），"
-                    f"将在 {self._delay_minutes} 分钟后上传"
+                    f"将在 {_format_wait(delay_seconds)}后上传"
                 )
             else:
                 watching[path] = {
