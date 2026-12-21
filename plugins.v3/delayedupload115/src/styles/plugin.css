@@ -674,6 +674,12 @@
   background: rgb(var(--v-theme-warning, 217, 119, 6));
 }
 
+/* 进度较短时隐藏扫光，避免窄胶囊里出现亮斑、看起来像圆点 */
+.du-progress--short.du-progress--determinate .du-progress-bar::after {
+  content: none;
+  display: none;
+}
+
 .du-uploading-foot {
   display: flex;
   align-items: center;

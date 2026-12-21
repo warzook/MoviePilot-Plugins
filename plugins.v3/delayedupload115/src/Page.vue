@@ -126,6 +126,12 @@ function hasPercent(item) {
   return item?.percent != null
 }
 
+// 进度较短（<8%）时进度条本身很窄，扫光高光会糊成亮斑，看起来像圆点，此时只显示纯色填充
+function isShortProgress(item) {
+  if (!hasPercent(item)) return false
+  return Number(item.percent) < 8
+}
+
 function uploadingDestText(item) {
   if (!item) return ''
   const rapidOnly = Boolean(state.value?.settings?.rapid_only)
@@ -384,6 +390,7 @@ onBeforeUnmount(() => {
           :class="{
             'du-progress--determinate': hasPercent(cur),
             'du-progress--warning': cur.phase === 'checking' || cur.phase === 'verifying',
+            'du-progress--short': isShortProgress(cur),
           }"
           role="progressbar"
           :aria-label="cur.phase_label || '正在上传'"
