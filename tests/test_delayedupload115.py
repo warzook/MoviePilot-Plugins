@@ -1095,17 +1095,24 @@ def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
     content = payload["rich_content"]
     assert content.title == mod._NOTICE_TITLE
     fields = {item.label: item.value for item in content.fields}
+    assert fields["🟢 今日成功"] == "1"
+    assert fields["🔵 待上传"] == "0"
+    assert fields["🟠 观察中"] == "0"
+    assert fields["🔴 失败"] == "0"
     assert fields["上传成功"] == "1"
     assert fields["上传失败"] == "0"
     assert fields["当前待上传"] == "0"
     assert fields["本轮完成"] == "1"
-    assert len(content.fields) == 6
+    assert len(content.fields) == 10
     assert all(not item.full_width for item in content.fields)
     item_block = next(block for block in content.blocks if block.title == "a.mkv")
     # 通知正文不再重复标题中的文件名，只展示所在目录
     assert item_block.text == "已上传至 /待整理"
     assert payload["template_vars"]["uploaded"] == 1
     assert payload["template_vars"]["failed"] == 0
+    assert payload["template_vars"]["today_uploaded"] == 1
+    assert payload["template_vars"]["watching"] == 0
+    assert payload["template_vars"]["failed_total"] == 0
     assert payload["template_vars"]["events"][0]["name"] == "a.mkv"
     assert "a.mkv" in payload["text"]
     json.dumps(payload["template_vars"])
@@ -1117,7 +1124,7 @@ def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
 
 
 def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
-    """上传失败每次重试都推送，关闭富文本时不带 rich_content 仅支持纯文本模板变量。"""
+    """上传失败每次重试都推送，重试中的失败不计入最终上传失败。"""
     target = tmp_path / "b.mkv"
     write_file(target, b"b", mtime=1000)
     fake = FakeU115(upload_exception=RuntimeError("network down"))
@@ -1140,7 +1147,10 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
     assert "rich_content" not in first
     assert first["notice_type"] == mod._NOTICE_TYPE
     assert "第 1 次失败，30 分钟后重试" in first["text"]
-    assert first["template_vars"]["failed"] == 1
+    assert first["template_vars"]["failed"] == 0
+    assert first["template_vars"]["retrying"] == 1
+    assert first["template_vars"]["failed_total"] == 1
+    assert first["template_vars"]["today_uploaded"] == 0
 
     plugin._scan_once(3960)  # 第 2 次失败，1.5 小时后重试
     plugin._scan_once(9360)  # 第 3 次失败，3 小时后重试
@@ -1149,6 +1159,8 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
     assert "1 小时 30 分钟后重试" in sent[1]["text"]
     assert "3 小时后重试" in sent[2]["text"]
     assert "已达重试上限（共尝试 4 次）" in sent[3]["text"]
+    assert sent[3]["template_vars"]["failed"] == 1
+    assert sent[3]["template_vars"]["retrying"] == 0
     assert str(target) in store["state"]["failed"]
 
     # 已进入失败列表，后续扫描不再重复通知
@@ -1232,6 +1244,15 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
             "retry_seconds": 600,
         },
         {
+            "name": "最终失败剧集.mkv",
+            "action": "failed",
+            "message": "上传到 115 异常: 权限不足",
+            "root": "/downloads/剧集",
+            "rel_parent": "S01",
+            "attempts": 4,
+            "retry_seconds": None,
+        },
+        {
             "name": "待核对电影.mkv",
             "action": "uncertain",
             "message": "上传结果不确定（/待刮削/电影/待核对电影.mkv），请人工核对: 连接中断",
@@ -1257,6 +1278,10 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
         events, pending_count=3, now=1000, footer="测试页脚"
     )
     assert [(item.label, item.value) for item in content.fields] == [
+        ("🟢 今日成功", "0"),
+        ("🔵 待上传", "3"),
+        ("🟠 观察中", "0"),
+        ("🔴 失败", "0"),
         ("上传成功", "1"),
         ("已存在跳过", "1"),
         ("上传失败", "1"),
@@ -1267,6 +1292,7 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
     headings = [block.title for block in content.blocks if block.text is None]
     assert headings == [
         "❌ 上传失败 · 1",
+        "⏳ 重试中 · 1",
         "⚠️ 结果不确定 · 1",
         "✅ 上传成功 · 1",
         "⏭ 已存在跳过 · 1",
@@ -1274,6 +1300,9 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
     details = {block.title: block.text for block in content.blocks if block.text is not None}
     assert details["失败剧集.mkv"] == (
         "[剧集/S01] 第 1 次失败，10 分钟后重试：上传到 115 异常: 网络超时"
+    )
+    assert details["最终失败剧集.mkv"] == (
+        "[剧集/S01] 已达重试上限（共尝试 4 次）：上传到 115 异常: 权限不足"
     )
     assert details["待核对电影.mkv"] == (
         "[电影] 上传结果不确定，请人工核对：/待刮削/电影（连接中断）"
@@ -1304,9 +1333,17 @@ def test_get_notification_types_declares_scan_result(plugin_factory):
     assert item.sample.content is not None
     assert item.sample.content.title == mod._NOTICE_TITLE
     assert item.sample.variables["uploaded"] == 1
-    assert item.sample.variables["failed"] == 1
+    assert item.sample.variables["failed"] == 0
+    assert item.sample.variables["retrying"] == 1
     assert "示例电影.mkv" in item.sample.text
+    assert item.sample.variables["today_uploaded"] == 1
+    assert item.sample.variables["watching"] == 1
+    assert item.sample.variables["failed_total"] == 1
     sample_fields = {field.label: field.value for field in item.sample.content.fields}
+    assert sample_fields["🟢 今日成功"] == "1"
+    assert sample_fields["🔵 待上传"] == "2"
+    assert sample_fields["🟠 观察中"] == "1"
+    assert sample_fields["🔴 失败"] == "1"
     assert sample_fields["本轮完成"] == "1"
     assert sample_fields["当前待上传"] == "2"
     sample_uploaded = next(
@@ -2051,9 +2088,12 @@ def test_notification_folds_large_status_groups(plugin_factory):
     )
     collapsed = [block for block in content.blocks if getattr(block, "collapsed", False)]
     assert [block.title for block in collapsed] == [
-        "❌ 上传失败 · 6",
+        "⏳ 重试中 · 6",
         "✅ 上传成功 · 6",
     ]
+    fields = {item.label: item.value for item in content.fields}
+    assert fields["上传失败"] == "0"
+    assert fields["当前待上传"] == "0"
     failed_lines = collapsed[0].text.split("\n")
     assert len(failed_lines) == 6
     assert failed_lines[0] == (

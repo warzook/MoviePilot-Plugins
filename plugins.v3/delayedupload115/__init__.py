@@ -504,6 +504,49 @@ def _same_local_day(timestamp: Any, now: float) -> bool:
     )
 
 
+# 详情页「失败」指标最多展示的失败记录条数
+_FAILED_METRIC_LIMIT = 50
+
+
+def _state_overview(state: Any, now: float) -> Dict[str, int]:
+    """
+    统计详情页指标卡与通知共用的全局概览数据。
+
+    :param state: 插件状态字典
+    :param now: 当前时间戳（秒）
+    :return: 含 today_uploaded / pending / watching / failed 的指标字典
+    """
+    data = state if isinstance(state, dict) else {}
+    watching = data.get("watching") if isinstance(data.get("watching"), dict) else {}
+    pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
+    failed = data.get("failed") if isinstance(data.get("failed"), dict) else {}
+    history = data.get("history") if isinstance(data.get("history"), list) else []
+    today_uploaded = sum(
+        1
+        for entry in history
+        if isinstance(entry, dict)
+        and entry.get("action") == "uploaded"
+        and _same_local_day(entry.get("time"), now)
+    )
+    retrying = 0
+    for item in pending.values():
+        if not isinstance(item, dict):
+            continue
+        try:
+            attempts = int(item.get("attempts") or 0)
+        except (TypeError, ValueError):
+            attempts = 0
+        if attempts > 0:
+            retrying += 1
+    failed_entries = sum(1 for item in failed.values() if isinstance(item, dict))
+    return {
+        "today_uploaded": today_uploaded,
+        "pending": len(pending),
+        "watching": len(watching),
+        "failed": retrying + min(failed_entries, _FAILED_METRIC_LIMIT),
+    }
+
+
 class DelayedUpload115(_PluginBase):
     """
     监控本地文件夹并将新增文件延迟上传到 115 指定文件夹。
@@ -517,7 +560,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.28"
+    plugin_version = "0.5.30"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -696,13 +739,26 @@ class DelayedUpload115(_PluginBase):
         """
         统计扫描事件中各上传结果的数量。
 
+        可重试的失败计入 retrying，仅达到重试上限的最终失败计入 failed。
+
         :param events: 本轮扫描产生的事件列表
         :return: 按动作分类的数量字典
         """
-        counts = {"uploaded": 0, "skipped": 0, "failed": 0, "uncertain": 0}
+        counts = {
+            "uploaded": 0,
+            "skipped": 0,
+            "failed": 0,
+            "retrying": 0,
+            "uncertain": 0,
+        }
         for event in events:
             action = str(event.get("action") or "")
-            if action in counts:
+            if action == "failed":
+                if event.get("retry_seconds") is not None:
+                    counts["retrying"] += 1
+                else:
+                    counts["failed"] += 1
+            elif action in counts:
                 counts[action] += 1
         return counts
 
@@ -807,6 +863,7 @@ class DelayedUpload115(_PluginBase):
         pending_count: int,
         now: Optional[float] = None,
         footer: Optional[str] = None,
+        overview: Optional[Dict[str, int]] = None,
     ) -> NotificationContent:
         """
         将本轮扫描事件转换为渠道无关的结构化通知。
@@ -815,13 +872,25 @@ class DelayedUpload115(_PluginBase):
         :param pending_count: 当前待上传队列数量
         :param now: 通知时间戳（秒），省略时使用当前时间
         :param footer: 自定义页脚，省略时使用时间与来源
+        :param overview: 全局概览指标（今日成功/待上传/观察中/失败），省略时按默认值展示
         :return: 结构化通知内容
         """
         counts = self._notice_counts(events)
         roots = {str(event.get("root") or "") for event in events if event.get("root")}
         show_source = len(roots) > 1
         processed = counts["uploaded"] + counts["skipped"]
+        summary = overview or {}
         fields = [
+            NotificationField(
+                "🟢 今日成功", str(int(summary.get("today_uploaded", 0) or 0))
+            ),
+            NotificationField(
+                "🔵 待上传", str(int(summary.get("pending", pending_count) or 0))
+            ),
+            NotificationField(
+                "🟠 观察中", str(int(summary.get("watching", 0) or 0))
+            ),
+            NotificationField("🔴 失败", str(int(summary.get("failed", 0) or 0))),
             NotificationField("上传成功", str(counts["uploaded"])),
             NotificationField("已存在跳过", str(counts["skipped"])),
             NotificationField("上传失败", str(counts["failed"])),
@@ -832,12 +901,28 @@ class DelayedUpload115(_PluginBase):
         blocks: List[NotificationBlock] = []
         groups = (
             ("failed", "❌ 上传失败"),
+            ("retrying", "⏳ 重试中"),
             ("uncertain", "⚠️ 结果不确定"),
             ("uploaded", "✅ 上传成功"),
             ("skipped", "⏭ 已存在跳过"),
         )
         for action, label in groups:
-            rows = [event for event in events if event.get("action") == action]
+            if action == "failed":
+                rows = [
+                    event
+                    for event in events
+                    if event.get("action") == "failed"
+                    and event.get("retry_seconds") is None
+                ]
+            elif action == "retrying":
+                rows = [
+                    event
+                    for event in events
+                    if event.get("action") == "failed"
+                    and event.get("retry_seconds") is not None
+                ]
+            else:
+                rows = [event for event in events if event.get("action") == action]
             if not rows:
                 continue
             if len(rows) > _NOTICE_FOLD_THRESHOLD:
@@ -871,7 +956,10 @@ class DelayedUpload115(_PluginBase):
 
     @staticmethod
     def _build_template_vars(
-        events: List[Dict[str, Any]], pending_count: int, plain_text: str
+        events: List[Dict[str, Any]],
+        pending_count: int,
+        plain_text: str,
+        overview: Optional[Dict[str, int]] = None,
     ) -> Dict[str, Any]:
         """
         构造通知模板的顶层变量，取值均为可序列化的 JSON 数据。
@@ -879,15 +967,21 @@ class DelayedUpload115(_PluginBase):
         :param events: 本轮扫描产生的事件列表
         :param pending_count: 当前待上传队列数量
         :param plain_text: 纯文本通知正文
+        :param overview: 全局概览指标（今日成功/待上传/观察中/失败）
         :return: 模板变量字典
         """
         counts = DelayedUpload115._notice_counts(events)
+        summary = overview or {}
         return {
             "uploaded": counts["uploaded"],
             "skipped": counts["skipped"],
             "failed": counts["failed"],
+            "retrying": counts["retrying"],
             "uncertain": counts["uncertain"],
             "pending": pending_count,
+            "today_uploaded": int(summary.get("today_uploaded", 0) or 0),
+            "watching": int(summary.get("watching", 0) or 0),
+            "failed_total": int(summary.get("failed", 0) or 0),
             "events": [
                 {
                     "name": str(event.get("name") or ""),
@@ -912,14 +1006,19 @@ class DelayedUpload115(_PluginBase):
         if not self._notify or not events:
             return
         pending_count = len(state.get("pending") or {})
-        content = self._build_notification_content(events, pending_count, now)
+        overview = _state_overview(state, now)
+        content = self._build_notification_content(
+            events, pending_count, now, overview=overview
+        )
         plain_text = content.plain_text()
         payload: Dict[str, Any] = {
             "mtype": MessageType.Plugin,
             "title": _NOTICE_TITLE,
             "text": plain_text,
             "notice_type": _NOTICE_TYPE,
-            "template_vars": self._build_template_vars(events, pending_count, plain_text),
+            "template_vars": self._build_template_vars(
+                events, pending_count, plain_text, overview
+            ),
         }
         if self._rich_notify:
             payload["rich_content"] = content
@@ -952,10 +1051,17 @@ class DelayedUpload115(_PluginBase):
                 "retry_seconds": 600,
             },
         ]
+        sample_overview = {
+            "today_uploaded": 1,
+            "pending": 2,
+            "watching": 1,
+            "failed": 1,
+        }
         sample_content = self._build_notification_content(
             sample_events,
             pending_count=2,
             footer=f"示例数据 · 来源：{self.plugin_name}",
+            overview=sample_overview,
         )
         sample_text = sample_content.plain_text()
         return [
@@ -967,7 +1073,9 @@ class DelayedUpload115(_PluginBase):
                     title=_NOTICE_TITLE,
                     text=sample_text,
                     content=sample_content,
-                    variables=self._build_template_vars(sample_events, 2, sample_text),
+                    variables=self._build_template_vars(
+                        sample_events, 2, sample_text, sample_overview
+                    ),
                 ),
             )
         ]
@@ -1258,13 +1366,6 @@ class DelayedUpload115(_PluginBase):
             else:
                 pending_note = f"最早约 {max(1, int((earliest + 59) // 60))} 分钟后"
 
-        today_uploaded = sum(
-            1
-            for entry in history
-            if isinstance(entry, dict)
-            and entry.get("action") == "uploaded"
-            and _same_local_day(entry.get("time"), now)
-        )
 
         queue: List[Dict[str, Any]] = []
         for path, item in sorted(
@@ -1416,6 +1517,7 @@ class DelayedUpload115(_PluginBase):
             currents = [self._current_info(current, now)]
         current_info = currents[0] if currents else None
 
+        overview = _state_overview(state, now)
         return {
             "success": True,
             "message": "",
@@ -1431,11 +1533,11 @@ class DelayedUpload115(_PluginBase):
                 "baseline_done": state.get("baseline_done") is True,
                 "mappings": list(self._mappings),
                 "metrics": {
-                    "today_uploaded": today_uploaded,
-                    "pending": len(pending),
+                    "today_uploaded": overview["today_uploaded"],
+                    "pending": overview["pending"],
                     "pending_note": pending_note,
-                    "watching": len(watching),
-                    "failed": len(failed_files),
+                    "watching": overview["watching"],
+                    "failed": overview["failed"],
                 },
                 "current": current_info,
                 "currents": currents,
