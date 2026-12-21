@@ -37,6 +37,8 @@ _NOTICE_TYPE = "scan_result"
 _NOTICE_TITLE = "115延迟上传结果"
 # 单个事件在通知中展示的最大长度
 _NOTICE_MESSAGE_LIMIT = 200
+# 每轮后台补齐旧历史记录文件大小时最多查询 115 的条数
+_HISTORY_SIZE_BACKFILL_LIMIT = 10
 # 同一状态分组超过该数量时合并为可折叠明细块
 _NOTICE_FOLD_THRESHOLD = 5
 # 上传阶段展示：阶段 -> (标签, 色调, 说明)
@@ -706,7 +708,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.40"
+    plugin_version = "0.5.42"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -738,6 +740,7 @@ class DelayedUpload115(_PluginBase):
     _state: Optional[Dict[str, Any]] = None
     # 状态读写锁：扫描线程与上传工作线程互斥修改 state
     _state_lock: Optional[threading.RLock] = None
+    _size_backfill_running: bool = False
     # 已提交上传（含排队中）尚未结束：path -> 待上传条目
     _inflight: Optional[Dict[str, Dict[str, Any]]] = None
     # 上传完成事件缓冲：每轮扫描时合并推送一条通知
@@ -1576,7 +1579,7 @@ class DelayedUpload115(_PluginBase):
                     "name": Path(path).name,
                     "parent": self._display_parent(Path(path), watch.get("root")),
                     "size": _format_size(watch.get("size")),
-                    "due": f"稳定后延迟 {self._delay_minutes} 分钟",
+                    "due": f"稳定后延迟 {_format_wait(self._delay_minutes * 60)}",
                     "retry": "—",
                     "status_label": "等待稳定",
                     "status_tone": "warning",
@@ -1984,6 +1987,7 @@ class DelayedUpload115(_PluginBase):
             return
         try:
             self._scan_once(time.time())
+            self._schedule_history_size_backfill()
         except Exception as err:  # pylint: disable=broad-except
             logger.error(f"【115延迟上传】扫描异常: {err}")
             self._clear_upload_state()
@@ -3119,6 +3123,137 @@ class DelayedUpload115(_PluginBase):
                 break
             logger.info(f"【115延迟上传】已清理空目录: {parent}")
             parent = parent.parent
+
+    def _schedule_history_size_backfill(self) -> None:
+        """在后台线程补齐旧历史记录缺失的文件大小，避免阻塞扫描与页面响应。"""
+        if getattr(self, "_size_backfill_running", False):
+            return
+        self._size_backfill_running = True
+
+        def _worker() -> None:
+            try:
+                self._backfill_history_sizes(time.time())
+            except Exception as err:  # pylint: disable=broad-except
+                logger.debug(f"【115延迟上传】补齐历史记录大小异常: {err}")
+            finally:
+                self._size_backfill_running = False
+
+        try:
+            threading.Thread(
+                target=_worker, name="du115-history-size", daemon=True
+            ).start()
+        except Exception:  # pylint: disable=broad-except
+            self._size_backfill_running = False
+
+    def _backfill_history_sizes(
+        self, now: float, limit: int = _HISTORY_SIZE_BACKFILL_LIMIT
+    ) -> int:
+        """
+        补齐历史记录缺失的文件大小（旧版本上传成功记录未写入 size）。
+
+        依次尝试已处理指纹与本地文件，仍无法获取时通过 115 按远端路径查询文件大小；
+        每次最多查询 limit 条，结果写回状态并持久化。
+
+        :param now: 当前时间戳（秒）
+        :param limit: 单次最多通过 115 查询的条数
+        :return: 本次补齐成功的条数
+        """
+        lock = self._state_lock
+        state = self._state
+        if not isinstance(state, dict):
+            return 0
+        history = state.get("history")
+        if not isinstance(history, list):
+            return 0
+
+        def _run_locked(action: Any) -> Any:
+            if lock is None:
+                return action()
+            with lock:
+                return action()
+
+        filled = 0
+        targets: List[Dict[str, Any]] = []
+
+        def _collect_local() -> bool:
+            nonlocal filled
+            processed = (
+                state.get("processed")
+                if isinstance(state.get("processed"), dict)
+                else {}
+            )
+            changed = False
+            for entry in history:
+                if not isinstance(entry, dict) or entry.get("action") != "uploaded":
+                    continue
+                size_value = entry.get("size")
+                if _size_bytes(size_value) > 0:
+                    continue
+                if isinstance(size_value, (int, float)) and not isinstance(
+                    size_value, bool
+                ):
+                    # 已尝试补齐但未取得大小（记为 0），不再重复查询
+                    continue
+                local_size = _history_entry_size(entry, processed)
+                if local_size > 0:
+                    entry["size"] = local_size
+                    filled += 1
+                    changed = True
+                    continue
+                remote = str(entry.get("message") or "")
+                if _same_local_day(entry.get("time"), now) and remote.startswith("/"):
+                    targets.append(entry)
+            return changed
+
+        save_needed = bool(_run_locked(_collect_local))
+        if not targets:
+            if save_needed:
+                _run_locked(lambda: self.save_data(_STATE_KEY, state))
+            return filled
+        if float(self._risk_pause_until or 0.0) > time.time():
+            if save_needed:
+                _run_locked(lambda: self.save_data(_STATE_KEY, state))
+            return filled
+        try:
+            u115 = _create_u115_client()
+            if not u115.check():
+                if save_needed:
+                    _run_locked(lambda: self.save_data(_STATE_KEY, state))
+                return filled
+        except Exception as err:  # pylint: disable=broad-except
+            logger.debug(f"【115延迟上传】补齐历史记录大小失败: {err}")
+            if save_needed:
+                _run_locked(lambda: self.save_data(_STATE_KEY, state))
+            return filled
+
+        results: List[Tuple[Dict[str, Any], int]] = []
+        for entry in targets[: max(0, limit)]:
+            if _u115_cooldown_until(u115) > 0:
+                break
+            remote = str(entry.get("message") or "")
+            try:
+                item = u115.get_item(Path(remote))
+            except Exception as err:  # pylint: disable=broad-except
+                logger.debug(f"【115延迟上传】查询远端文件大小失败 {remote}: {err}")
+                break
+            size = _size_bytes(getattr(item, "size", None))
+            results.append((entry, size))
+
+        if results:
+            def _commit() -> None:
+                nonlocal filled
+                for entry, size in results:
+                    if not any(existing is entry for existing in history):
+                        continue
+                    entry["size"] = size
+                    if size > 0:
+                        filled += 1
+                self.save_data(_STATE_KEY, state)
+
+            _run_locked(_commit)
+        elif save_needed:
+            _run_locked(lambda: self.save_data(_STATE_KEY, state))
+        return filled
 
     @staticmethod
     def _record_history(state: Dict[str, Any], entry: Dict[str, Any]) -> None:

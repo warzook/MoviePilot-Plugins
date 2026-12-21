@@ -623,6 +623,97 @@ def test_history_size_falls_back_for_legacy_entries(plugin_factory, tmp_path):
     assert metrics["today_uploaded_size"] == "6.0 KB"
 
 
+def test_watching_queue_delay_uses_hours_and_minutes(plugin_factory, tmp_path):
+    """观察中队列项的「稳定后延迟」与其它等待文案一致，按小时分钟显示。"""
+    plugin, _ = plugin_factory(FakeU115())
+    plugin._delay_minutes = 360
+    now = time.time()
+    watch_file = tmp_path / "watch.mkv"
+    watch_file.write_bytes(b"w" * 1024)
+    plugin.save_data(
+        "state",
+        {
+            "monitor_dir": str(tmp_path),
+            "baseline_done": True,
+            "watching": {
+                str(watch_file): {
+                    "size": 1024,
+                    "mtime": watch_file.stat().st_mtime,
+                    "first_seen": now,
+                    "root": str(tmp_path),
+                }
+            },
+            "pending": {},
+            "failed": {},
+            "processed": {},
+            "history": [],
+            "last_scan": now,
+            "last_error": "",
+            "current": None,
+        },
+    )
+    queue = plugin.api_state()["data"]["queue"]
+    assert queue[0]["due"] == "稳定后延迟 6 小时"
+
+
+def test_backfill_history_sizes_from_remote(plugin_factory, tmp_path):
+    """旧历史记录缺少大小时，通过 115 远端路径查询补齐并写回状态。"""
+    class SizedItem:
+        def __init__(self, size):
+            self.size = size
+
+    class SizeFakeU115(FakeU115):
+        def __init__(self, sizes):
+            super().__init__()
+            self.sizes = sizes
+            self.lookup = []
+
+        def get_item(self, path: Path):
+            self.lookup.append(str(path))
+            size = self.sizes.get(str(path))
+            return SizedItem(size) if size is not None else None
+
+    fake = SizeFakeU115({"/待整理/a.mkv": 2048, "/待整理/b.mkv": 1024})
+    plugin, _ = plugin_factory(fake)
+    now = time.time()
+    state = plugin._state
+    state["history"] = [
+        {
+            "time": now,
+            "path": str(tmp_path / "a.mkv"),
+            "name": "a.mkv",
+            "action": "uploaded",
+            "message": "/待整理/a.mkv",
+        },
+        {
+            "time": now,
+            "path": str(tmp_path / "b.mkv"),
+            "name": "b.mkv",
+            "action": "uploaded",
+            "message": "/待整理/b.mkv",
+        },
+        {
+            "time": now,
+            "path": str(tmp_path / "c.mkv"),
+            "name": "c.mkv",
+            "action": "uploaded",
+            "message": "/待整理/c.mkv",
+        },
+    ]
+    plugin.save_data("state", state)
+
+    assert plugin._backfill_history_sizes(now) == 2
+    assert [entry.get("size") for entry in plugin._state["history"]] == [2048, 1024, 0]
+    metrics = plugin.api_state()["data"]["metrics"]
+    assert metrics["today_uploaded"] == 3
+    assert metrics["today_uploaded_size"] == "3.0 KB"
+
+    # 已尝试过的记录不再重复查询 115
+    fake.lookup.clear()
+    assert plugin._backfill_history_sizes(now) == 0
+    assert fake.lookup == []
+
+
 def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     """状态接口输出指标、队列、失败、历史、当前上传与配置摘要供 Vue 页面直接渲染。"""
     plugin, _ = plugin_factory(FakeU115())
