@@ -688,7 +688,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert queue[1]["status_tone"] == "info"
     assert queue[1]["retry"] == "—"
     assert queue[2]["status_label"] == "等待稳定"
-    assert queue[2]["status_tone"] == "neutral"
+    assert queue[2]["status_tone"] == "warning"
     assert "10 分钟" in queue[2]["due"]
     assert queue[1]["size"] == "2.0 KB"
 

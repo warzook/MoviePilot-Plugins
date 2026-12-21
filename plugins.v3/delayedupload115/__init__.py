@@ -653,7 +653,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.36"
+    plugin_version = "0.5.37"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1526,7 +1526,7 @@ class DelayedUpload115(_PluginBase):
                     "due": f"稳定后延迟 {self._delay_minutes} 分钟",
                     "retry": "—",
                     "status_label": "等待稳定",
-                    "status_tone": "neutral",
+                    "status_tone": "warning",
                     "note": "",
                 }
             )
