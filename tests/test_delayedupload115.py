@@ -658,6 +658,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert data["metrics"] == {
         "today_uploaded": 1,
         "pending": 2,
+        "pending_size": "6.0 KB",
         "pending_note": "最早约 1 分钟后",
         "watching": 1,
         "failed": 2,
@@ -833,6 +834,7 @@ def test_state_api_status_variants_and_scan_now(plugin_factory, monkeypatch, tmp
     assert data["status_tone"] == "info"
     assert data["metrics"]["today_uploaded"] == 0
     assert data["metrics"]["pending"] == 0
+    assert data["metrics"]["pending_size"] == ""
     assert data["metrics"]["pending_note"] == "暂无等待任务"
 
     # 有错误信息 -> 最近异常

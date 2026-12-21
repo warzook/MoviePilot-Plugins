@@ -569,7 +569,7 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
 
     :param state: 插件状态字典
     :param now: 当前时间戳（秒）
-    :return: 含 today_uploaded / pending / watching / failed 的指标字典
+    :return: 含 today_uploaded / pending / pending_size / watching / failed 的指标字典
     """
     data = state if isinstance(state, dict) else {}
     watching = data.get("watching") if isinstance(data.get("watching"), dict) else {}
@@ -584,6 +584,7 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
         and _same_local_day(entry.get("time"), now)
     )
     retrying = 0
+    pending_size = 0
     for item in pending.values():
         if not isinstance(item, dict):
             continue
@@ -593,10 +594,15 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
             attempts = 0
         if attempts > 0:
             retrying += 1
+        try:
+            pending_size += max(0, int(item.get("size") or 0))
+        except (TypeError, ValueError):
+            continue
     failed_entries = sum(1 for item in failed.values() if isinstance(item, dict))
     return {
         "today_uploaded": today_uploaded,
         "pending": len(pending),
+        "pending_size": pending_size,
         "watching": len(watching),
         "failed": retrying + min(failed_entries, _FAILED_METRIC_LIMIT),
     }
@@ -615,7 +621,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.34"
+    plugin_version = "0.5.35"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1596,6 +1602,11 @@ class DelayedUpload115(_PluginBase):
                 "metrics": {
                     "today_uploaded": overview["today_uploaded"],
                     "pending": overview["pending"],
+                    "pending_size": (
+                        _format_size(overview["pending_size"])
+                        if overview["pending"]
+                        else ""
+                    ),
                     "pending_note": pending_note,
                     "watching": overview["watching"],
                     "failed": overview["failed"],

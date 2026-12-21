@@ -27,6 +27,15 @@ let pollTimer = null
 let refreshAfterScan = null
 let disposed = false
 
+function pendingMetricNote(data) {
+  const parts = []
+  if ((data.pending ?? 0) > 0 && data.pending_size) {
+    parts.push(`共 ${data.pending_size}`)
+  }
+  if (data.pending_note) parts.push(data.pending_note)
+  return parts.join(' · ') || '暂无等待任务'
+}
+
 const metrics = computed(() => {
   const data = state.value?.metrics || {}
   return [
@@ -44,7 +53,7 @@ const metrics = computed(() => {
       value: data.pending ?? 0,
       icon: 'mdi-cloud-upload-outline',
       tone: 'info',
-      note: data.pending_note || '暂无等待任务',
+      note: pendingMetricNote(data),
     },
     {
       key: 'watching',
