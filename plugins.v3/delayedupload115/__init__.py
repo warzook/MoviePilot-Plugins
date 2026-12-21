@@ -44,6 +44,8 @@ _UPLOAD_PHASE_META = {
     "uploading": ("正在上传", "info", ""),
     "verifying": ("校验中", "warning", "上传完成，等待 115 校验确认"),
 }
+# 115 秒传 preid 读取的文件前缀字节数
+_CHECK_PREFIX_BYTES = 128 * 1024 * 1024
 
 # 插件数据 key：扫描状态、待上传队列与历史
 _STATE_KEY = "state"
@@ -613,7 +615,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.33"
+    plugin_version = "0.5.34"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -2762,19 +2764,19 @@ class DelayedUpload115(_PluginBase):
         :return: 十六进制摘要文本
         """
         digest = hashlib.sha1()
-        if size:
-            with open(local_path, "rb") as handle:
-                digest.update(handle.read(size))
-            _report_check_progress(progress, start_percent, end_percent, 1.0)
-            return digest.hexdigest()
         try:
-            total = max(1, local_path.stat().st_size)
+            file_size = local_path.stat().st_size
         except OSError:
-            total = 1
+            file_size = 0
+        limit = min(size, file_size) if size else file_size
+        total = max(1, limit)
         read_total = 0
         last_step = -1
         with open(local_path, "rb") as handle:
-            while chunk := handle.read(1024 * 1024):
+            while read_total < limit:
+                chunk = handle.read(min(1024 * 1024, limit - read_total))
+                if not chunk:
+                    break
                 digest.update(chunk)
                 read_total += len(chunk)
                 step = int(read_total * 100 / total)
@@ -2785,6 +2787,24 @@ class DelayedUpload115(_PluginBase):
                     )
         _report_check_progress(progress, start_percent, end_percent, 1.0)
         return digest.hexdigest()
+
+    @staticmethod
+    def _check_split(local_path: Path) -> float:
+        """
+        按实际读取字节数计算完整文件摘要结束时的校验进度百分比。
+
+        115 上传会先读取整个文件计算 SHA1，再读取前 128MB 计算 preid；
+        按字节权重分配进度区间，避免大文件进度停在 50% 后瞬间跳到 100%。
+
+        :param local_path: 本地源文件
+        :return: 第一次摘要计算结束时应显示的百分比
+        """
+        try:
+            file_size = max(1, local_path.stat().st_size)
+        except OSError:
+            return 50.0
+        prefix = min(file_size, _CHECK_PREFIX_BYTES)
+        return file_size * 100.0 / (file_size + prefix)
 
     def _install_sha1_progress(self, u115: Any, local_path: Path) -> Optional[Any]:
         """
@@ -2800,11 +2820,12 @@ class DelayedUpload115(_PluginBase):
         if helper is None:
             return None
         calls = {"index": 0}
+        first_end = self._check_split(local_path)
 
         def _calc(filepath: Path, size: Optional[int] = None) -> str:
             index = calls["index"]
             calls["index"] += 1
-            start, end = (0.0, 50.0) if index == 0 else (50.0, 100.0)
+            start, end = (0.0, first_end) if index == 0 else (first_end, 100.0)
             return self._file_sha1(Path(filepath), size, helper, start, end)
 
         try:
@@ -2836,14 +2857,17 @@ class DelayedUpload115(_PluginBase):
         if not callable(request_api):
             return "failed", "当前 115 存储客户端不支持仅秒传"
         check_progress = _start_check_progress(str(local_path))
+        first_end = self._check_split(local_path)
         try:
             init_data: Dict[str, Any] = {
                 "file_name": local_path.name,
                 "file_size": local_path.stat().st_size,
                 "target": f"U_1_{getattr(dir_item, 'fileid', 0) or 0}",
-                "fileid": self._file_sha1(local_path, None, check_progress, 0.0, 50.0),
+                "fileid": self._file_sha1(
+                    local_path, None, check_progress, 0.0, first_end
+                ),
                 "preid": self._file_sha1(
-                    local_path, 128 * 1024 * 1024, check_progress, 50.0, 100.0
+                    local_path, _CHECK_PREFIX_BYTES, check_progress, first_end, 100.0
                 ),
             }
             init_resp = request_api("POST", "/open/upload/init", data=init_data)

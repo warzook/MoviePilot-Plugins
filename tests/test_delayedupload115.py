@@ -2241,3 +2241,11 @@ def test_check_progress_reported_during_sha1_calculation(
     assert client._calc_sha1(target) == expected
     assert client._calc_sha1(target, 128 * 1024 * 1024) == expected
     assert [value for value, _ in fake_progress.values][-1] == 100.0
+
+    # 大文件按实际读取字节分配进度：第二次仅读前缀，第一次占绝大部分进度
+    monkeypatch.setattr(mod, "_CHECK_PREFIX_BYTES", 1024 * 1024)
+    first_end = plugin._check_split(target)
+    assert first_end == pytest.approx(
+        len(payload) * 100.0 / (len(payload) + 1024 * 1024)
+    )
+    assert 50.0 < first_end < 100.0
