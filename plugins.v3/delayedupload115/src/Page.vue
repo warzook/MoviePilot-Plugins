@@ -163,7 +163,8 @@ const scanHint = computed(() => {
 
 async function loadState({ quiet = false } = {}) {
   if (loading.value) return
-  loading.value = true
+  // 仅手动刷新/首次加载才切换 loading（按钮禁用态），后台静默轮询不改变按钮外观，避免刷新按钮随轮询闪烁
+  if (!quiet) loading.value = true
   try {
     const raw = await host.apiGet('state', { timeout: 12000 })
     const data = host.unwrap(raw)
@@ -173,7 +174,7 @@ async function loadState({ quiet = false } = {}) {
   } catch (error) {
     if (!disposed && !quiet) errorText.value = error?.message || '读取运行状态失败'
   } finally {
-    loading.value = false
+    if (!quiet) loading.value = false
   }
 }
 
@@ -266,7 +267,13 @@ onBeforeUnmount(() => {
           title="刷新状态"
           @click="loadState()"
         >
-          <VIcon icon="mdi-refresh" size="16" class="du-btn-icon du-btn-icon--refresh" aria-hidden="true" />
+          <VIcon
+            icon="mdi-refresh"
+            size="16"
+            class="du-btn-icon du-btn-icon--refresh"
+            :class="{ 'du-spin': loading }"
+            aria-hidden="true"
+          />
           <span>刷新</span>
         </button>
         <button
