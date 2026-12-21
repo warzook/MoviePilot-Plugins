@@ -431,6 +431,59 @@ def _reset_upload_progress(path: str) -> None:
         pass
 
 
+def _start_check_progress(path: str) -> Any:
+    """
+    开始写入上传前校验阶段的进度快照（计算文件摘要 / 秒传校验）。
+
+    :param path: 本地文件绝对路径（与 115 适配器的进度键一致）
+    :return: 进度对象；运行环境不可用时返回 None
+    """
+    try:
+        from app.foundation.crypto import HashUtils
+        from app.runtime.progress import ProgressHelper
+
+        helper = ProgressHelper(HashUtils.md5(path))
+        helper.start()
+        helper.update(value=0, text="校验 0%")
+        return helper
+    except Exception:  # pylint: disable=broad-except
+        return None
+
+
+def _update_check_progress(helper: Any, percent: float) -> None:
+    """
+    更新校验阶段进度百分比；进度对象不可用时忽略。
+
+    :param helper: 进度对象
+    :param percent: 校验完成百分比（0-100）
+    """
+    if helper is None:
+        return
+    try:
+        value = max(0.0, min(100.0, float(percent)))
+        helper.update(value=value, text=f"校验 {round(value)}%")
+    except Exception:  # pylint: disable=broad-except
+        pass
+
+
+def _report_check_progress(helper: Any, start: float, end: float, ratio: float) -> None:
+    """
+    按阶段区间 [start, end] 与完成比例换算并写入校验进度。
+
+    :param helper: 进度对象
+    :param start: 本阶段起始百分比
+    :param end: 本阶段结束百分比
+    :param ratio: 本阶段完成比例（0-1）
+    """
+    if helper is None:
+        return
+    try:
+        value = max(0.0, min(1.0, float(ratio)))
+    except (TypeError, ValueError):
+        value = 0.0
+    _update_check_progress(helper, start + (end - start) * value)
+
+
 def _format_speed(bytes_per_second: Any) -> str:
     """
     将每秒字节数格式化为易读的上传速度文本。
@@ -560,7 +613,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.32"
+    plugin_version = "0.5.33"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1242,7 +1295,12 @@ class DelayedUpload115(_PluginBase):
                 value = float(snapshot.get("value") or 0)
             except (TypeError, ValueError):
                 value = 0.0
-            if snapshot.get("enable"):
+            snapshot_text = str(snapshot.get("text") or "")
+            if snapshot.get("enable") and snapshot_text.startswith("校验"):
+                # 上传前校验（计算摘要 / 秒传校验）也上报进度百分比
+                phase = "checking"
+                percent = max(0.0, min(100.0, value))
+            elif snapshot.get("enable"):
                 phase = "uploading"
                 percent = max(0.0, min(100.0, value))
             elif value >= 100:
@@ -2671,6 +2729,7 @@ class DelayedUpload115(_PluginBase):
         if self._rapid_only:
             # 仅秒传模式：不实际传输文件内容，云端没有相同文件时按失败处理
             return self._rapid_upload_only(u115, dir_item, local_path, remote_path)
+        self._install_sha1_progress(u115, local_path)
         try:
             uploaded = u115.upload(dir_item, local_path, local_path.name)
         except StorageOperationUncertainError as err:
@@ -2685,22 +2744,74 @@ class DelayedUpload115(_PluginBase):
         return "uploaded", remote_path.as_posix()
 
     @staticmethod
-    def _file_sha1(local_path: Path, size: Optional[int] = None) -> str:
+    def _file_sha1(
+        local_path: Path,
+        size: Optional[int] = None,
+        progress: Optional[Any] = None,
+        start_percent: float = 0.0,
+        end_percent: float = 100.0,
+    ) -> str:
         """
-        计算秒传校验所需的完整文件或前缀 SHA1 摘要。
+        计算秒传校验所需的完整文件或前缀 SHA1 摘要，可选上报计算进度。
 
         :param local_path: 本地源文件
         :param size: 前缀字节数；为空时读取整个文件
+        :param progress: 校验进度对象；为空时不写入进度
+        :param start_percent: 本段计算对应的起始百分比
+        :param end_percent: 本段计算对应的结束百分比
         :return: 十六进制摘要文本
         """
         digest = hashlib.sha1()
-        with open(local_path, "rb") as handle:
-            if size:
+        if size:
+            with open(local_path, "rb") as handle:
                 digest.update(handle.read(size))
-            else:
-                while chunk := handle.read(1024 * 1024):
-                    digest.update(chunk)
+            _report_check_progress(progress, start_percent, end_percent, 1.0)
+            return digest.hexdigest()
+        try:
+            total = max(1, local_path.stat().st_size)
+        except OSError:
+            total = 1
+        read_total = 0
+        last_step = -1
+        with open(local_path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                digest.update(chunk)
+                read_total += len(chunk)
+                step = int(read_total * 100 / total)
+                if step != last_step:
+                    last_step = step
+                    _report_check_progress(
+                        progress, start_percent, end_percent, read_total / total
+                    )
+        _report_check_progress(progress, start_percent, end_percent, 1.0)
         return digest.hexdigest()
+
+    def _install_sha1_progress(self, u115: Any, local_path: Path) -> Optional[Any]:
+        """
+        让 115 适配器在计算上传校验摘要时写入校验进度（仅替换该客户端实例）。
+
+        :param u115: 115 存储客户端实例
+        :param local_path: 本地源文件
+        :return: 校验进度对象；无法启用时返回 None
+        """
+        if not callable(getattr(u115, "_calc_sha1", None)):
+            return None
+        helper = _start_check_progress(str(local_path))
+        if helper is None:
+            return None
+        calls = {"index": 0}
+
+        def _calc(filepath: Path, size: Optional[int] = None) -> str:
+            index = calls["index"]
+            calls["index"] += 1
+            start, end = (0.0, 50.0) if index == 0 else (50.0, 100.0)
+            return self._file_sha1(Path(filepath), size, helper, start, end)
+
+        try:
+            u115._calc_sha1 = _calc
+        except Exception:  # pylint: disable=broad-except
+            return None
+        return helper
 
     def _rapid_upload_only(
         self,
@@ -2724,13 +2835,16 @@ class DelayedUpload115(_PluginBase):
         request_api = getattr(u115, "_request_api", None)
         if not callable(request_api):
             return "failed", "当前 115 存储客户端不支持仅秒传"
+        check_progress = _start_check_progress(str(local_path))
         try:
             init_data: Dict[str, Any] = {
                 "file_name": local_path.name,
                 "file_size": local_path.stat().st_size,
                 "target": f"U_1_{getattr(dir_item, 'fileid', 0) or 0}",
-                "fileid": self._file_sha1(local_path),
-                "preid": self._file_sha1(local_path, 128 * 1024 * 1024),
+                "fileid": self._file_sha1(local_path, None, check_progress, 0.0, 50.0),
+                "preid": self._file_sha1(
+                    local_path, 128 * 1024 * 1024, check_progress, 50.0, 100.0
+                ),
             }
             init_resp = request_api("POST", "/open/upload/init", data=init_data)
             if not isinstance(init_resp, dict) or not init_resp:

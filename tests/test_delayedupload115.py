@@ -745,6 +745,21 @@ def test_upload_activity_phases_and_speed(plugin_factory, monkeypatch, tmp_path)
     assert info["percent"] is None
     assert info["speed_text"] == ""
 
+    # 校验阶段带进度快照：仍属于「校验中」，展示校验百分比与已处理大小
+    monkeypatch.setattr(
+        mod,
+        "_read_upload_progress",
+        lambda p: {"enable": True, "value": 42.0, "text": "校验 42%"},
+    )
+    info = plugin._upload_activity(path, size, 1000.0)
+    assert info["phase"] == "checking"
+    assert info["phase_label"] == "校验中"
+    assert info["phase_tone"] == "warning"
+    assert info["percent"] == 42.0
+    assert info["percent_text"] == "42%"
+    assert info["uploaded_text"] == "168.0 MB / 400.0 MB"
+    assert info["speed_text"] == ""
+
     # 上传阶段：首次采样仅记录基准，不显示速度
     monkeypatch.setattr(
         mod, "_read_upload_progress", lambda p: {"enable": True, "value": 10.0}
@@ -2173,3 +2188,56 @@ def test_wait_notes_use_hours_and_minutes(plugin_factory, monkeypatch, tmp_path)
     data = plugin.api_state()["data"]
     assert data["status"] == "cooldown"
     assert "约 1 小时 30 分钟后恢复" in data["metrics"]["pending_note"]
+
+
+def test_check_progress_reported_during_sha1_calculation(
+    plugin_factory, tmp_path, monkeypatch
+):
+    """校验阶段计算 SHA1 时上报递增进度，并替换客户端实例的摘要计算以驱动进度。"""
+    plugin, _ = plugin_factory(FakeU115())
+    target = tmp_path / "check.mkv"
+    payload = b"m" * (3 * 1024 * 1024 + 123)
+    target.write_bytes(payload)
+    expected = hashlib.sha1(payload).hexdigest()
+
+    class RecordingProgress:
+        def __init__(self):
+            self.values = []
+
+        def start(self):
+            self.values.clear()
+
+        def update(self, value=None, text=None, data=None):
+            self.values.append((value, text))
+
+    progress = RecordingProgress()
+    assert plugin._file_sha1(target, None, progress, 0.0, 50.0) == expected
+    values = [value for value, _ in progress.values]
+    assert values[0] < 50.0
+    assert values[-1] == 50.0
+    assert values == sorted(values)
+    assert progress.values[-1][1] == "校验 50%"
+
+    # 前缀摘要单独占 50%-100%
+    progress.values.clear()
+    prefix = 1024 * 1024
+    assert plugin._file_sha1(target, prefix, progress, 50.0, 100.0) == hashlib.sha1(
+        payload[:prefix]
+    ).hexdigest()
+    assert progress.values[-1] == (100.0, "校验 100%")
+
+    # 客户端实例没有 _calc_sha1 时跳过
+    assert plugin._install_sha1_progress(object(), target) is None
+
+    class DummyClient:
+        @staticmethod
+        def _calc_sha1(filepath, size=None):
+            return "original"
+
+    client = DummyClient()
+    fake_progress = RecordingProgress()
+    monkeypatch.setattr(mod, "_start_check_progress", lambda path: fake_progress)
+    assert plugin._install_sha1_progress(client, target) is fake_progress
+    assert client._calc_sha1(target) == expected
+    assert client._calc_sha1(target, 128 * 1024 * 1024) == expected
+    assert [value for value, _ in fake_progress.values][-1] == 100.0
