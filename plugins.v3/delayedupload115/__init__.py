@@ -49,8 +49,8 @@ _UPLOAD_PHASE_META = {
 _STATE_KEY = "state"
 # 历史记录保留条数
 _HISTORY_LIMIT = 100
-# 上传失败后的重试间隔（秒）：第 1/2/3 次重试分别等待 30 分钟、1.5 小时、3 小时
-_RETRY_DELAYS_SECONDS = (30 * 60, 90 * 60, 180 * 60)
+# 上传失败后的重试间隔（秒）：依次等待 30 分钟、1.5 小时、3 小时、6 小时、12 小时
+_RETRY_DELAYS_SECONDS = (30 * 60, 90 * 60, 180 * 60, 360 * 60, 720 * 60)
 # 单个文件最大重试次数
 _MAX_RETRIES = len(_RETRY_DELAYS_SECONDS)
 # 同一轮扫描内允许同时上传的文件数
@@ -560,7 +560,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.30"
+    plugin_version = "0.5.31"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30

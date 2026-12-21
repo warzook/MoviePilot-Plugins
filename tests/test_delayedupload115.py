@@ -319,10 +319,10 @@ def test_existing_target_is_skipped(plugin_factory, tmp_path):
 
 
 def test_failure_retry_then_give_up(plugin_factory, tmp_path):
-    """上传失败按 30 分钟/1.5 小时/3 小时退避重试，3 次重试后记录到失败列表且不再自动重试。"""
+    """上传失败按 30 分钟/1.5 小时/3 小时/6 小时/12 小时退避重试，5 次重试后记录到失败列表且不再自动重试。"""
     target = tmp_path / "b.mkv"
     write_file(target, b"bbb", mtime=1000)
-    fake = FakeU115(upload_results=[None, None, None, None])
+    fake = FakeU115(upload_results=[None, None, None, None, None, None])
     plugin, store = plugin_factory(
         fake, delay_minutes=1, stable_seconds=0, upload_existing=True
     )
@@ -347,23 +347,36 @@ def test_failure_retry_then_give_up(plugin_factory, tmp_path):
     assert item["attempts"] == 3
     assert item["due_at"] == 9360 + 10800
 
-    plugin._scan_once(20160)  # 第 4 次失败 → 超过 3 次重试上限，放弃
+    plugin._scan_once(20160)  # 第 4 次失败 → 6 小时后第 4 次重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 4
+    assert item["due_at"] == 20160 + 21600
+
+    plugin._scan_once(41760)  # 第 5 次失败 → 12 小时后第 5 次重试
+    item = store["state"]["pending"][str(target)]
+    assert item["attempts"] == 5
+    assert item["due_at"] == 41760 + 43200
+
+    plugin._scan_once(84960)  # 第 6 次失败 → 超过 5 次重试上限，放弃
     state = store["state"]
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
     assert state["failed"][str(target)]["kind"] == "failed"
     assert str(target) in state["processed"]
-    assert len(fake.uploaded) == 4
+    assert len(fake.uploaded) == 6
 
     # 之后不再重试
-    plugin._scan_once(30000)
-    assert len(fake.uploaded) == 4
+    plugin._scan_once(90000)
+    assert len(fake.uploaded) == 6
 
-    assert mod._RETRY_DELAYS_SECONDS == (1800, 5400, 10800)
+    assert mod._RETRY_DELAYS_SECONDS == (1800, 5400, 10800, 21600, 43200)
+    assert mod._MAX_RETRIES == 5
     assert mod._format_wait(600) == "10 分钟"
     assert mod._format_wait(1800) == "30 分钟"
     assert mod._format_wait(5400) == "1 小时 30 分钟"
     assert mod._format_wait(10800) == "3 小时"
+    assert mod._format_wait(21600) == "6 小时"
+    assert mod._format_wait(43200) == "12 小时"
     assert mod._format_wait(297 * 60) == "4 小时 57 分钟"
     assert mod._format_wait(4 * 3600) == "4 小时"
     assert mod._format_wait(120) == "2 分钟"
@@ -1154,18 +1167,22 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
 
     plugin._scan_once(3960)  # 第 2 次失败，1.5 小时后重试
     plugin._scan_once(9360)  # 第 3 次失败，3 小时后重试
-    plugin._scan_once(20160)  # 第 4 次失败，达到上限
-    assert len(sent) == 4
+    plugin._scan_once(20160)  # 第 4 次失败，6 小时后重试
+    plugin._scan_once(41760)  # 第 5 次失败，12 小时后重试
+    plugin._scan_once(84960)  # 第 6 次失败，达到上限
+    assert len(sent) == 6
     assert "1 小时 30 分钟后重试" in sent[1]["text"]
     assert "3 小时后重试" in sent[2]["text"]
-    assert "已达重试上限（共尝试 4 次）" in sent[3]["text"]
-    assert sent[3]["template_vars"]["failed"] == 1
-    assert sent[3]["template_vars"]["retrying"] == 0
+    assert "6 小时后重试" in sent[3]["text"]
+    assert "12 小时后重试" in sent[4]["text"]
+    assert "已达重试上限（共尝试 6 次）" in sent[5]["text"]
+    assert sent[5]["template_vars"]["failed"] == 1
+    assert sent[5]["template_vars"]["retrying"] == 0
     assert str(target) in store["state"]["failed"]
 
     # 已进入失败列表，后续扫描不再重复通知
-    plugin._scan_once(30000)
-    assert len(sent) == 4
+    plugin._scan_once(90000)
+    assert len(sent) == 6
 
 
 def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
@@ -1678,11 +1695,13 @@ def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
 
 
 def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
-    """仅秒传未命中云端文件时不实际上传，按失败重试 30 分钟/1.5 小时/3 小时后退入失败列表。"""
+    """仅秒传未命中云端文件时不实际上传，按失败重试 30 分钟/1.5 小时/3 小时/6 小时/12 小时后退入失败列表。"""
     target = tmp_path / "miss.mkv"
     write_file(target, b"miss", mtime=1000)
     miss = {"state": True, "data": {"status": 0}}
-    fake = RapidFakeU115(init_responses=[miss, miss, miss, miss])
+    fake = RapidFakeU115(
+        init_responses=[miss, miss, miss, miss, miss, miss]
+    )
     plugin, store = plugin_factory(
         fake, rapid_only=True, delay_minutes=1, stable_seconds=0, upload_existing=True
     )
@@ -1701,13 +1720,17 @@ def test_rapid_only_miss_retries_then_fails(plugin_factory, tmp_path):
     assert store["state"]["pending"][str(target)]["due_at"] == 3960 + 5400
     plugin._scan_once(9360)  # 第 3 次 -> 3 小时后重试
     assert store["state"]["pending"][str(target)]["due_at"] == 9360 + 10800
-    plugin._scan_once(20160)  # 第 4 次 -> 达到上限
+    plugin._scan_once(20160)  # 第 4 次 -> 6 小时后重试
+    assert store["state"]["pending"][str(target)]["due_at"] == 20160 + 21600
+    plugin._scan_once(41760)  # 第 5 次 -> 12 小时后重试
+    assert store["state"]["pending"][str(target)]["due_at"] == 41760 + 43200
+    plugin._scan_once(84960)  # 第 6 次 -> 达到上限
     state = store["state"]
     assert str(target) not in state["pending"]
     assert str(target) in state["failed"]
     assert state["failed"][str(target)]["kind"] == "failed"
     assert "仅秒传模式" in state["failed"][str(target)]["message"]
-    assert len(fake.init_calls) == 4
+    assert len(fake.init_calls) == 6
     assert fake.uploaded == []
 
 
