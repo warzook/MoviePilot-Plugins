@@ -27,13 +27,11 @@ let pollTimer = null
 let refreshAfterScan = null
 let disposed = false
 
-function pendingMetricNote(data) {
+function metricNoteWithSize(sizeText, note) {
   const parts = []
-  if ((data.pending ?? 0) > 0 && data.pending_size) {
-    parts.push(`共 ${data.pending_size}`)
-  }
-  if (data.pending_note) parts.push(data.pending_note)
-  return parts.join(' · ') || '暂无等待任务'
+  if (sizeText) parts.push(`共 ${sizeText}`)
+  if (note) parts.push(note)
+  return parts.join(' · ')
 }
 
 const metrics = computed(() => {
@@ -45,7 +43,7 @@ const metrics = computed(() => {
       value: data.today_uploaded ?? 0,
       icon: 'mdi-check-circle-outline',
       tone: 'success',
-      note: '按最近记录统计',
+      note: metricNoteWithSize(data.today_uploaded_size, '按最近记录统计'),
     },
     {
       key: 'pending',
@@ -53,7 +51,7 @@ const metrics = computed(() => {
       value: data.pending ?? 0,
       icon: 'mdi-cloud-upload-outline',
       tone: 'info',
-      note: pendingMetricNote(data),
+      note: metricNoteWithSize(data.pending_size, data.pending_note || '暂无等待任务'),
     },
     {
       key: 'watching',
@@ -61,7 +59,7 @@ const metrics = computed(() => {
       value: data.watching ?? 0,
       icon: 'mdi-file-eye-outline',
       tone: 'warning',
-      note: '等待大小与时间稳定',
+      note: metricNoteWithSize(data.watching_size, '等待大小与时间稳定'),
     },
     {
       key: 'failed',
@@ -69,7 +67,7 @@ const metrics = computed(() => {
       value: data.failed ?? 0,
       icon: 'mdi-alert-circle-outline',
       tone: 'error',
-      note: '处理后自动重新排队',
+      note: metricNoteWithSize(data.failed_size, '处理后自动重新排队'),
     },
   ]
 })

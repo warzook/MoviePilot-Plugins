@@ -563,28 +563,46 @@ def _same_local_day(timestamp: Any, now: float) -> bool:
 _FAILED_METRIC_LIMIT = 50
 
 
+def _size_bytes(value: Any) -> int:
+    """
+    将记录中的文件大小转换为非负字节数。
+
+    :param value: 原始大小值
+    :return: 字节数；无效时返回 0
+    """
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _state_overview(state: Any, now: float) -> Dict[str, int]:
     """
     统计详情页指标卡与通知共用的全局概览数据。
 
     :param state: 插件状态字典
     :param now: 当前时间戳（秒）
-    :return: 含 today_uploaded / pending / pending_size / watching / failed 的指标字典
+    :return: 含各项数量与对应文件总大小的指标字典
     """
     data = state if isinstance(state, dict) else {}
     watching = data.get("watching") if isinstance(data.get("watching"), dict) else {}
     pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
     failed = data.get("failed") if isinstance(data.get("failed"), dict) else {}
     history = data.get("history") if isinstance(data.get("history"), list) else []
-    today_uploaded = sum(
-        1
-        for entry in history
-        if isinstance(entry, dict)
-        and entry.get("action") == "uploaded"
-        and _same_local_day(entry.get("time"), now)
-    )
+    today_uploaded = 0
+    today_uploaded_size = 0
+    for entry in history:
+        if (
+            not isinstance(entry, dict)
+            or entry.get("action") != "uploaded"
+            or not _same_local_day(entry.get("time"), now)
+        ):
+            continue
+        today_uploaded += 1
+        today_uploaded_size += _size_bytes(entry.get("size"))
     retrying = 0
     pending_size = 0
+    retrying_size = 0
     for item in pending.values():
         if not isinstance(item, dict):
             continue
@@ -592,19 +610,33 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
             attempts = int(item.get("attempts") or 0)
         except (TypeError, ValueError):
             attempts = 0
+        item_size = _size_bytes(item.get("size"))
+        pending_size += item_size
         if attempts > 0:
             retrying += 1
-        try:
-            pending_size += max(0, int(item.get("size") or 0))
-        except (TypeError, ValueError):
+            retrying_size += item_size
+    failed_entries = 0
+    failed_size = retrying_size
+    for item in failed.values():
+        if not isinstance(item, dict):
             continue
-    failed_entries = sum(1 for item in failed.values() if isinstance(item, dict))
+        failed_entries += 1
+        if failed_entries <= _FAILED_METRIC_LIMIT:
+            failed_size += _size_bytes(item.get("size"))
+    watching_size = sum(
+        _size_bytes(item.get("size"))
+        for item in watching.values()
+        if isinstance(item, dict)
+    )
     return {
         "today_uploaded": today_uploaded,
+        "today_uploaded_size": today_uploaded_size,
         "pending": len(pending),
         "pending_size": pending_size,
         "watching": len(watching),
+        "watching_size": watching_size,
         "failed": retrying + min(failed_entries, _FAILED_METRIC_LIMIT),
+        "failed_size": failed_size,
     }
 
 
@@ -621,7 +653,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.35"
+    plugin_version = "0.5.36"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1601,15 +1633,31 @@ class DelayedUpload115(_PluginBase):
                 "mappings": list(self._mappings),
                 "metrics": {
                     "today_uploaded": overview["today_uploaded"],
+                    "today_uploaded_size": (
+                        _format_size(overview["today_uploaded_size"])
+                        if overview["today_uploaded"]
+                        and overview["today_uploaded_size"] > 0
+                        else ""
+                    ),
                     "pending": overview["pending"],
                     "pending_size": (
                         _format_size(overview["pending_size"])
-                        if overview["pending"]
+                        if overview["pending"] and overview["pending_size"] > 0
                         else ""
                     ),
                     "pending_note": pending_note,
                     "watching": overview["watching"],
+                    "watching_size": (
+                        _format_size(overview["watching_size"])
+                        if overview["watching"] and overview["watching_size"] > 0
+                        else ""
+                    ),
                     "failed": overview["failed"],
+                    "failed_size": (
+                        _format_size(overview["failed_size"])
+                        if overview["failed"] and overview["failed_size"] > 0
+                        else ""
+                    ),
                 },
                 "current": current_info,
                 "currents": currents,
@@ -2350,6 +2398,7 @@ class DelayedUpload115(_PluginBase):
             "action": "failed",
             "message": message,
             "elapsed": elapsed,
+            "size": size,
         }
         event: Dict[str, Any] = {
             "action": "failed",

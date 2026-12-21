@@ -263,6 +263,7 @@ def test_baseline_and_delayed_upload(plugin_factory, tmp_path):
     assert state["history"][-1]["action"] == "uploaded"
     assert isinstance(state["history"][-1]["elapsed"], float)
     assert state["history"][-1]["elapsed"] >= 0
+    assert state["history"][-1]["size"] == new.stat().st_size
 
 
 def test_keep_structure_and_delete_after_upload(plugin_factory, tmp_path):
@@ -635,6 +636,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
                 "action": "uploaded",
                 "message": "/待整理/ok.mkv",
                 "elapsed": 75.4,
+                "size": 3072,
             },
         ],
         "last_scan": now,
@@ -657,11 +659,14 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert data["baseline_done"] is True
     assert data["metrics"] == {
         "today_uploaded": 1,
+        "today_uploaded_size": "3.0 KB",
         "pending": 2,
         "pending_size": "6.0 KB",
         "pending_note": "最早约 1 分钟后",
         "watching": 1,
+        "watching_size": "1.0 KB",
         "failed": 2,
+        "failed_size": "4.0 KB",
     }
     assert data["settings"] == {
         "delay_minutes": 10,
@@ -836,6 +841,9 @@ def test_state_api_status_variants_and_scan_now(plugin_factory, monkeypatch, tmp
     assert data["metrics"]["pending"] == 0
     assert data["metrics"]["pending_size"] == ""
     assert data["metrics"]["pending_note"] == "暂无等待任务"
+    assert data["metrics"]["today_uploaded_size"] == ""
+    assert data["metrics"]["watching_size"] == ""
+    assert data["metrics"]["failed_size"] == ""
 
     # 有错误信息 -> 最近异常
     plugin.save_data(
