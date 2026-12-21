@@ -1957,3 +1957,63 @@ def test_main_client_cooldown_defers_upload(plugin_factory, tmp_path):
     assert plugin._state["pending"][str(target)]["attempts"] == 0
     assert plugin._state["pending"][str(target)]["due_at"] >= until2
     assert plugin._risk_pause_until == until2
+
+
+def test_notification_waits_for_whole_batch_to_finish(
+    plugin_factory, tmp_path, monkeypatch
+):
+    """仍有文件在上传或校验时暂缓发送通知，整批执行完后合并为一条通知。"""
+    import threading
+
+    started_b = threading.Event()
+    release_b = threading.Event()
+
+    class StaggeredFakeU115(FakeU115):
+        def upload(self, dir_item, local_path: Path, name: str):
+            if name == "b.mkv":
+                started_b.set()
+                release_b.wait(3)
+            return super().upload(dir_item, local_path, name)
+
+    fake = StaggeredFakeU115()
+    file_a = tmp_path / "a.mkv"
+    file_b = tmp_path / "b.mkv"
+    write_file(file_a, b"x", mtime=1000)
+    write_file(file_b, b"x", mtime=1000)
+    plugin, _ = plugin_factory(
+        fake,
+        delay_minutes=1,
+        stable_seconds=0,
+        upload_existing=True,
+        notify=True,
+        rich_notify=False,
+    )
+    plugin._sync_uploads = False
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+    monkeypatch.setattr(mod, "_read_upload_progress", lambda path: None)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    assert plugin._state["pending"][str(file_a)]["due_at"] == 2160
+
+    plugin._scan_once(2160)
+    assert started_b.wait(3), "两个文件应并发开始上传"
+    deadline = time.time() + 3
+    while time.time() < deadline and str(file_a) in plugin._inflight:
+        time.sleep(0.01)
+    assert str(file_a) not in plugin._inflight
+    assert str(file_b) in plugin._inflight
+    assert plugin._notice_events, "已完成的 a 事件应先暂存在通知缓冲"
+
+    # b 仍在上传中：本轮扫描不应发出只含 a 的部分通知
+    plugin._scan_once(2170)
+    assert sent == []
+    assert len(plugin._notice_events) == 1
+
+    release_b.set()
+    assert _wait_uploads(plugin)
+    plugin._scan_once(3000)
+    assert len(sent) == 1
+    assert sent[0]["template_vars"]["uploaded"] == 2
+    assert plugin._notice_events == []

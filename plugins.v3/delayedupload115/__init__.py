@@ -515,7 +515,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.26"
+    plugin_version = "0.5.27"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -2372,20 +2372,44 @@ class DelayedUpload115(_PluginBase):
             if isinstance(inflight, dict):
                 inflight.pop(path, None)
 
+    def _has_running_uploads(self) -> bool:
+        """
+        判断当前是否仍有上传/校验或排队中的任务。
+
+        :return: 存在未结束的上传任务返回 True
+        """
+        inflight = self._inflight
+        if isinstance(inflight, dict) and inflight:
+            return True
+        active = self._active_uploads
+        if not active:
+            return False
+        lock = self._upload_lock
+        if lock is None:
+            return bool(active)
+        with lock:
+            return bool(active)
+
     def _flush_upload_notifications(self, now: float) -> None:
         """
-        将已结束上传累积的事件合并为一条通知发送；无事件时不发送。
+        将已结束上传累积的事件合并为一条通知发送；
+        仍有上传/校验任务进行时先暂存事件，待整批结束后统一发送。
 
         :param now: 当前时间戳（秒）
         """
         events: List[Dict[str, Any]] = []
         lock = self._state_lock
         if lock is None:
+            if self._has_running_uploads():
+                return
             if self._notice_events:
                 events = list(self._notice_events)
                 self._notice_events.clear()
         else:
             with lock:
+                if self._has_running_uploads():
+                    # 仍有任务在上传或校验：保留事件，等整批执行完再合并发送
+                    return
                 if self._notice_events:
                     events = list(self._notice_events)
                     self._notice_events.clear()
