@@ -576,6 +576,35 @@ def _size_bytes(value: Any) -> int:
         return 0
 
 
+def _history_entry_size(entry: Dict[str, Any], processed: Any) -> int:
+    """
+    读取历史记录的文件大小，旧记录缺少 size 时依次从已处理指纹与本地文件补齐。
+
+    :param entry: 历史记录条目
+    :param processed: 状态中的已处理指纹字典（值为「大小:修改时间」）
+    :return: 字节数；无法获取时返回 0
+    """
+    size = _size_bytes(entry.get("size"))
+    if size > 0:
+        return size
+    path = str(entry.get("path") or "")
+    if not path:
+        return 0
+    if isinstance(processed, dict):
+        fingerprint = processed.get(path)
+        if isinstance(fingerprint, str):
+            try:
+                value = int(fingerprint.split(":", 1)[0].strip())
+            except ValueError:
+                value = 0
+            if value > 0:
+                return value
+    try:
+        return max(0, Path(path).stat().st_size)
+    except OSError:
+        return 0
+
+
 def _state_overview(state: Any, now: float) -> Dict[str, int]:
     """
     统计详情页指标卡与通知共用的全局概览数据。
@@ -588,6 +617,7 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
     watching = data.get("watching") if isinstance(data.get("watching"), dict) else {}
     pending = data.get("pending") if isinstance(data.get("pending"), dict) else {}
     failed = data.get("failed") if isinstance(data.get("failed"), dict) else {}
+    processed = data.get("processed") if isinstance(data.get("processed"), dict) else {}
     history = data.get("history") if isinstance(data.get("history"), list) else []
     today_uploaded = 0
     today_uploaded_size = 0
@@ -599,7 +629,7 @@ def _state_overview(state: Any, now: float) -> Dict[str, int]:
         ):
             continue
         today_uploaded += 1
-        today_uploaded_size += _size_bytes(entry.get("size"))
+        today_uploaded_size += _history_entry_size(entry, processed)
     retrying = 0
     pending_size = 0
     retrying_size = 0
@@ -653,7 +683,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.37"
+    plugin_version = "0.5.38"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30

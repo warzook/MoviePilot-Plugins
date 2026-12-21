@@ -581,6 +581,48 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["onlyonce"] is False
 
 
+def test_history_size_falls_back_for_legacy_entries(plugin_factory, tmp_path):
+    """旧历史记录缺少 size 时从 processed 指纹或本地文件补齐今日成功大小。"""
+    plugin, _ = plugin_factory(FakeU115())
+    now = time.time()
+    existing = tmp_path / "exists.mkv"
+    existing.write_bytes(b"x" * 2048)
+    gone = tmp_path / "gone.mkv"
+    plugin.save_data(
+        "state",
+        {
+            "monitor_dir": str(tmp_path),
+            "baseline_done": True,
+            "watching": {},
+            "pending": {},
+            "failed": {},
+            "processed": {str(gone): "4096:1.000"},
+            "history": [
+                {
+                    "time": now,
+                    "path": str(existing),
+                    "name": "exists.mkv",
+                    "action": "uploaded",
+                    "message": "/exists.mkv",
+                },
+                {
+                    "time": now,
+                    "path": str(gone),
+                    "name": "gone.mkv",
+                    "action": "uploaded",
+                    "message": "/gone.mkv",
+                },
+            ],
+            "last_scan": now,
+            "last_error": "",
+            "current": None,
+        },
+    )
+    metrics = plugin.api_state()["data"]["metrics"]
+    assert metrics["today_uploaded"] == 2
+    assert metrics["today_uploaded_size"] == "6.0 KB"
+
+
 def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     """状态接口输出指标、队列、失败、历史、当前上传与配置摘要供 Vue 页面直接渲染。"""
     plugin, _ = plugin_factory(FakeU115())
