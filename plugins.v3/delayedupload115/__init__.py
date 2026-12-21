@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -401,6 +402,28 @@ def _format_duration(seconds: Any) -> str:
     return f"{total // 3600} 小时 {(total % 3600) // 60} 分"
 
 
+def _upload_hashes_cached(u115: Any, local_path: Path) -> bool:
+    """
+    判断新版 115 适配器是否已缓存该文件的上传摘要（命中时不会重新计算摘要）。
+
+    :param u115: 115 存储客户端实例
+    :param local_path: 本地源文件
+    :return: 已缓存摘要时返回 True；无法判断或未缓存时返回 False
+    """
+    try:
+        module = sys.modules.get(type(u115).__module__)
+        identity_cls = getattr(module, "U115UploadFileIdentity", None)
+        state_getter = getattr(u115, "_upload_state", None)
+        if identity_cls is None or not callable(getattr(identity_cls, "of", None)):
+            return False
+        if not callable(state_getter):
+            return False
+        identity = identity_cls.of(local_path)
+        return bool(state_getter().load_hashes(identity))
+    except Exception:  # pylint: disable=broad-except
+        return False
+
+
 def _read_upload_progress(path: str) -> Optional[Dict[str, Any]]:
     """
     读取 MoviePilot 运行时的传输进度快照（115 存储适配器按分片写入）。
@@ -683,7 +706,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.39"
+    plugin_version = "0.5.40"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -2880,6 +2903,43 @@ class DelayedUpload115(_PluginBase):
         return digest.hexdigest()
 
     @staticmethod
+    def _file_sha1_pair(
+        local_path: Path,
+        progress: Optional[Any] = None,
+    ) -> Tuple[str, str]:
+        """
+        单遍读取文件计算完整 SHA1 与前 128MB 前缀 SHA1，并上报校验进度。
+
+        :param local_path: 本地源文件
+        :param progress: 校验进度对象；为空时不写入进度
+        :return: (完整文件 SHA1, 前缀 SHA1)
+        """
+        full = hashlib.sha1()
+        prefix = hashlib.sha1()
+        try:
+            file_size = local_path.stat().st_size
+        except OSError:
+            file_size = 0
+        total = max(1, file_size)
+        read_total = 0
+        last_step = -1
+        with open(local_path, "rb") as handle:
+            while chunk := handle.read(1024 * 1024):
+                full.update(chunk)
+                if read_total < _CHECK_PREFIX_BYTES:
+                    take = min(len(chunk), _CHECK_PREFIX_BYTES - read_total)
+                    prefix.update(chunk[:take])
+                read_total += len(chunk)
+                step = int(min(read_total, total) * 100 / total)
+                if step != last_step:
+                    last_step = step
+                    _report_check_progress(
+                        progress, 0.0, 100.0, read_total / total
+                    )
+        _report_check_progress(progress, 0.0, 100.0, 1.0)
+        return full.hexdigest(), prefix.hexdigest()
+
+    @staticmethod
     def _check_split(local_path: Path) -> float:
         """
         按实际读取字节数计算完整文件摘要结束时的校验进度百分比。
@@ -2905,11 +2965,26 @@ class DelayedUpload115(_PluginBase):
         :param local_path: 本地源文件
         :return: 校验进度对象；无法启用时返回 None
         """
-        if not callable(getattr(u115, "_calc_sha1", None)):
+        has_pair = callable(getattr(u115, "_calc_upload_sha1", None))
+        has_legacy = callable(getattr(u115, "_calc_sha1", None))
+        if not has_pair and not has_legacy:
             return None
         helper = _start_check_progress(str(local_path))
         if helper is None:
             return None
+        if has_pair:
+            # 新版 MoviePilot：upload 前通过 _calc_upload_sha1 单遍计算完整摘要与前缀摘要
+            def _calc_pair(filepath: Path) -> Tuple[str, str]:
+                return self._file_sha1_pair(Path(filepath), helper)
+
+            try:
+                u115._calc_upload_sha1 = _calc_pair
+            except Exception:  # pylint: disable=broad-except
+                return None
+            if _upload_hashes_cached(u115, local_path):
+                # 摘要缓存命中时不会重新计算：直接标记校验完成，避免停在 0%
+                _report_check_progress(helper, 0.0, 100.0, 1.0)
+            return helper
         calls = {"index": 0}
         first_end = self._check_split(local_path)
 

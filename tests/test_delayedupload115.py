@@ -2285,6 +2285,59 @@ def test_wait_notes_use_hours_and_minutes(plugin_factory, monkeypatch, tmp_path)
     assert "约 1 小时 30 分钟后恢复" in data["metrics"]["pending_note"]
 
 
+def test_check_progress_for_new_upload_sha1_api(
+    plugin_factory, tmp_path, monkeypatch
+):
+    """新版 115 适配器通过 _calc_upload_sha1 单遍计算摘要时也上报校验进度。"""
+    plugin, _ = plugin_factory(FakeU115())
+    target = tmp_path / "pair.mkv"
+    payload = b"p" * (2 * 1024 * 1024 + 321)
+    target.write_bytes(payload)
+    modern_prefix = 1024 * 1024
+    monkeypatch.setattr(mod, "_CHECK_PREFIX_BYTES", modern_prefix)
+    expected_full = hashlib.sha1(payload).hexdigest()
+    expected_prefix = hashlib.sha1(payload[:modern_prefix]).hexdigest()
+
+    class RecordingProgress:
+        def __init__(self):
+            self.values = []
+
+        def start(self):
+            self.values.clear()
+
+        def update(self, value=None, text=None, data=None):
+            self.values.append((value, text))
+
+    class ModernClient:
+        @staticmethod
+        def _calc_upload_sha1(filepath):
+            return "full", "prefix"
+
+    client = ModernClient()
+    progress = RecordingProgress()
+    monkeypatch.setattr(mod, "_start_check_progress", lambda path: progress)
+    assert plugin._install_sha1_progress(client, target) is progress
+    assert client._calc_upload_sha1(target) == (expected_full, expected_prefix)
+    values = [value for value, _ in progress.values]
+    assert values[0] < 100.0
+    assert values[-1] == 100.0
+    assert values == sorted(values)
+    assert progress.values[-1][1] == "校验 100%"
+
+    # 摘要缓存命中时不会重新计算，直接标记校验完成
+    progress.values.clear()
+    cached_events = []
+    monkeypatch.setattr(mod, "_upload_hashes_cached", lambda client, path: True)
+    monkeypatch.setattr(
+        mod,
+        "_report_check_progress",
+        lambda helper, start, end, ratio: cached_events.append((start, end, ratio)),
+    )
+    cached_client = ModernClient()
+    assert plugin._install_sha1_progress(cached_client, target) is progress
+    assert cached_events == [(0.0, 100.0, 1.0)]
+
+
 def test_check_progress_reported_during_sha1_calculation(
     plugin_factory, tmp_path, monkeypatch
 ):
