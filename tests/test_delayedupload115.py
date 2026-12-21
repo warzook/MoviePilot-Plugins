@@ -1590,6 +1590,17 @@ def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
     assert payload["settings"]["rapid_only"] is True
     rows = {row["label"]: row["value"] for row in payload["config_rows"]}
     assert rows["仅秒传模式"] == "是"
+    tones = {row["label"]: row["tone"] for row in payload["config_rows"]}
+    assert tones["仅秒传模式"] == "success"
+    assert tones["监控目录"] == "success"
+    assert tones["115 目标文件夹"] == "success"
+
+    # 关闭后的开关项在摘要中标记为红色（error）
+    payload = plugin.api_state()["data"]
+    rows = {row["label"]: row["value"] for row in payload["config_rows"]}
+    tones = {row["label"]: row["tone"] for row in payload["config_rows"]}
+    assert rows["发送通知"] == "否"
+    assert tones["发送通知"] == "error"
 
 
 def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):

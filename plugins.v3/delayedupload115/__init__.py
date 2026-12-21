@@ -515,7 +515,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.25"
+    plugin_version = "0.5.26"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1461,8 +1461,13 @@ class DelayedUpload115(_PluginBase):
 
         :return: 配置项列表
         """
-        if len(self._mappings) == 1:
+        if not self._mappings:
             rows: List[Tuple[str, str]] = [
+                ("监控目录", "未设置"),
+                ("115 目标文件夹", "未设置"),
+            ]
+        elif len(self._mappings) == 1:
+            rows = [
                 ("监控目录", self._mappings[0]["local"]),
                 ("115 目标文件夹", self._mappings[0]["target"]),
             ]
@@ -1483,7 +1488,12 @@ class DelayedUpload115(_PluginBase):
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
         ]
-        return [{"label": label, "value": str(value)} for label, value in rows]
+        result: List[Dict[str, str]] = []
+        for label, value in rows:
+            text = str(value)
+            tone = "error" if text in ("", "否", "未设置", "-") else "success"
+            result.append({"label": label, "value": text, "tone": tone})
+        return result
 
     def stop_service(self) -> None:
         """

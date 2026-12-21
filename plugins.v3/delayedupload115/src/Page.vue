@@ -548,7 +548,9 @@ onBeforeUnmount(() => {
         <div class="du-card du-card-list">
           <div v-for="row in state.config_rows" :key="row.label" class="du-kv">
             <span class="du-kv-label">{{ row.label }}</span>
-            <span class="du-kv-value">{{ row.value }}</span>
+            <span class="du-kv-value" :class="'du-kv-value--' + (row.tone || 'neutral')">
+              {{ row.value }}
+            </span>
           </div>
         </div>
         <div class="du-panel-meta">修改配置请点击右上角「设置」。</div>

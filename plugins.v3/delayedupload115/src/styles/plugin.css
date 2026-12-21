@@ -1137,7 +1137,7 @@
 
 .du-kv-label {
   flex: none;
-  color: var(--du-ink-3);
+  color: var(--du-ink);
 }
 
 .du-kv-value {
@@ -1145,6 +1145,24 @@
   text-align: right;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.du-kv-value--success {
+  color: rgb(var(--v-theme-success, 22, 163, 74));
+  font-weight: 600;
+}
+
+.du-kv-value--error {
+  color: rgb(var(--v-theme-error, 220, 38, 38));
+  font-weight: 600;
+}
+
+.du-shell.du-dark .du-kv-value--success {
+  color: #6ee7a0;
+}
+
+.du-shell.du-dark .du-kv-value--error {
+  color: #fca5a5;
 }
 
 /* 配置表单 */
