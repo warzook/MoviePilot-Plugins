@@ -2017,3 +2017,57 @@ def test_notification_waits_for_whole_batch_to_finish(
     assert len(sent) == 1
     assert sent[0]["template_vars"]["uploaded"] == 2
     assert plugin._notice_events == []
+
+
+def test_notification_folds_large_status_groups(plugin_factory):
+    """同类上传结果超过 5 条时合并为一条默认折叠的明细块，展开后保留全部文件。"""
+    plugin, _ = plugin_factory(FakeU115())
+    events = []
+    for index in range(6):
+        events.append(
+            {
+                "name": f"失败{index}.mkv",
+                "action": "failed",
+                "message": "上传到 115 异常: 网络超时",
+                "root": "/downloads/剧集",
+                "rel_parent": "S01",
+                "attempts": 1,
+                "retry_seconds": 1800,
+            }
+        )
+    for index in range(6):
+        events.append(
+            {
+                "name": f"成功{index}.mkv",
+                "action": "uploaded",
+                "message": f"/待整理/成功{index}.mkv",
+                "root": "/downloads/剧集",
+                "rel_parent": "",
+            }
+        )
+
+    content = plugin._build_notification_content(
+        events, pending_count=0, now=1000, footer="测试页脚"
+    )
+    collapsed = [block for block in content.blocks if getattr(block, "collapsed", False)]
+    assert [block.title for block in collapsed] == [
+        "❌ 上传失败 · 6",
+        "✅ 上传成功 · 6",
+    ]
+    failed_lines = collapsed[0].text.split("\n")
+    assert len(failed_lines) == 6
+    assert failed_lines[0] == (
+        "失败0.mkv：第 1 次失败，30 分钟后重试：上传到 115 异常: 网络超时"
+    )
+    assert collapsed[1].text.split("\n") == [
+        f"成功{index}.mkv：已上传至 /待整理" for index in range(6)
+    ]
+    # 折叠分组不再逐文件生成独立明细块
+    assert [block.title for block in content.blocks if block.text is None] == []
+
+    # 不超过阈值时仍保持逐文件明细
+    small = plugin._build_notification_content(
+        events[6:11], pending_count=0, now=1000, footer="测试页脚"
+    )
+    assert not any(getattr(block, "collapsed", False) for block in small.blocks)
+    assert any(block.title == "成功0.mkv" for block in small.blocks)

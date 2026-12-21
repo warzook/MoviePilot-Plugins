@@ -36,6 +36,8 @@ _NOTICE_TYPE = "scan_result"
 _NOTICE_TITLE = "115延迟上传结果"
 # 单个事件在通知中展示的最大长度
 _NOTICE_MESSAGE_LIMIT = 200
+# 同一状态分组超过该数量时合并为可折叠明细块
+_NOTICE_FOLD_THRESHOLD = 5
 # 上传阶段展示：阶段 -> (标签, 色调, 说明)
 _UPLOAD_PHASE_META = {
     "checking": ("校验中", "warning", "正在计算校验值 / 秒传校验"),
@@ -515,7 +517,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.27"
+    plugin_version = "0.5.28"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -837,6 +839,21 @@ class DelayedUpload115(_PluginBase):
         for action, label in groups:
             rows = [event for event in events if event.get("action") == action]
             if not rows:
+                continue
+            if len(rows) > _NOTICE_FOLD_THRESHOLD:
+                # 同类结果过多时合并为一条默认折叠的明细块，展开后仍可查看全部文件
+                details = [
+                    f"{event.get('name') or '未知文件'}："
+                    f"{self._event_detail(event, show_source)}"
+                    for event in rows
+                ]
+                blocks.append(
+                    NotificationBlock(
+                        title=f"{label} · {len(rows)}",
+                        text="\n".join(details),
+                        collapsed=True,
+                    )
+                )
                 continue
             blocks.append(NotificationBlock(title=f"{label} · {len(rows)}"))
             for event in rows:
