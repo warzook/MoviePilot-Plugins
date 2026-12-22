@@ -592,6 +592,20 @@ def test_history_items_include_size_and_elapsed(plugin_factory, tmp_path):
     assert items[1]["action_tone"] == "success"
 
 
+def test_queue_parent_matches_upload_destination(plugin_factory, tmp_path):
+    """队列/失败列表展示的上传目录与上传卡片目标一致（目标文件夹 + 相对子目录，受保持目录结构控制）。"""
+    plugin, _ = plugin_factory(FakeU115())
+    nested = tmp_path / "Category" / "剧名（2024）" / "Season 1" / "ep.mkv"
+    rel = "Category/剧名（2024）/Season 1"
+    assert plugin._upload_dest_parent(nested, str(tmp_path), rel) == (
+        f"/待整理/{rel}"
+    )
+    assert plugin._upload_dest_parent(nested, str(tmp_path)) == f"/待整理/{rel}"
+
+    flat_plugin, _ = plugin_factory(FakeU115(), keep_structure=False)
+    assert flat_plugin._upload_dest_parent(nested, str(tmp_path), rel) == "/待整理"
+
+
 def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     """Vue 配置页依赖 get_form 返回完整默认配置，覆盖所有配置项。"""
     plugin, _ = plugin_factory(FakeU115())
@@ -857,14 +871,16 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     # 队列按到期时间排序：重试中的 b.mkv 在前，延迟等待的 a.mkv 随后，观察中的 watch.mkv 最后
     queue = data["queue"]
     assert [item["name"] for item in queue] == ["b.mkv", "a.mkv", "watch.mkv"]
-    assert queue[0]["parent"] == "sub"
+    assert queue[0]["parent"] == "/待整理/sub"
     assert queue[0]["status_label"] == "重试中"
     assert queue[0]["status_tone"] == "warning"
     assert queue[0]["retry"] == f"1/{mod._MAX_RETRIES}"
     assert "115 上传返回空结果" in queue[0]["note"]
+    assert queue[1]["parent"] == "/待整理"
     assert queue[1]["status_label"] == "延迟等待"
     assert queue[1]["status_tone"] == "info"
     assert queue[1]["retry"] == "—"
+    assert queue[2]["parent"] == "/待整理/sub"
     assert queue[2]["status_label"] == "等待稳定"
     assert queue[2]["status_tone"] == "warning"
     assert "10 分钟" in queue[2]["due"]
@@ -877,7 +893,8 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert failed_files[0]["status_tone"] == "warning"
     assert failed_files[0]["message"] == "115 上传返回空结果"
     assert "重试" in failed_files[0]["retry_text"]
-    assert failed_files[0]["parent"] == "sub"
+    assert failed_files[0]["parent"] == "/待整理/sub"
+    assert failed_files[1]["parent"] == "/待整理/sub"
     assert failed_files[1]["status_label"] == "上传失败"
     assert failed_files[1]["status_tone"] == "error"
     assert failed_files[1]["message"] == "上传结果不确定，请人工核对"

@@ -708,7 +708,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.46"
+    plugin_version = "0.5.47"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1555,7 +1555,7 @@ class DelayedUpload115(_PluginBase):
                 {
                     "key": f"pending:{path}",
                     "name": Path(path).name,
-                    "parent": self._display_parent(
+                    "parent": self._upload_dest_parent(
                         Path(path), item.get("root"), item.get("rel_parent")
                     ),
                     "size": _format_size(item.get("size")),
@@ -1578,7 +1578,7 @@ class DelayedUpload115(_PluginBase):
                 {
                     "key": f"watch:{path}",
                     "name": Path(path).name,
-                    "parent": self._display_parent(Path(path), watch.get("root")),
+                    "parent": self._upload_dest_parent(Path(path), watch.get("root")),
                     "size": _format_size(watch.get("size")),
                     "due": f"稳定后延迟 {_format_wait(self._delay_minutes * 60)}",
                     "retry": "—",
@@ -1609,7 +1609,7 @@ class DelayedUpload115(_PluginBase):
                 {
                     "key": f"retry:{path}",
                     "name": Path(path).name,
-                    "parent": self._display_parent(
+                    "parent": self._upload_dest_parent(
                         Path(path), item.get("root"), item.get("rel_parent")
                     ),
                     "time": _format_time(
@@ -1633,7 +1633,7 @@ class DelayedUpload115(_PluginBase):
                 {
                     "key": f"failed:{path}",
                     "name": Path(path).name,
-                    "parent": self._display_parent(Path(path), item.get("root")),
+                    "parent": self._upload_dest_parent(Path(path), item.get("root")),
                     "time": _format_time(item.get("time")),
                     "message": str(item.get("message") or ""),
                     "status_label": "结果不确定" if uncertain else "上传失败",
@@ -1925,6 +1925,33 @@ class DelayedUpload115(_PluginBase):
             return rel
         base = Path(root_str).name or root_str
         return f"{base}/{rel}" if rel else base
+
+    def _upload_dest_parent(
+        self,
+        file_path: Path,
+        root: Optional[str] = None,
+        rel_parent: Optional[str] = None,
+    ) -> str:
+        """
+        构造队列/失败列表展示用的上传目标目录，与上传卡片中的「正在上传至」路径保持一致。
+
+        :param file_path: 文件路径
+        :param root: 所属监控目录（可选）
+        :param rel_parent: 已知的相对父目录（可选）
+        :return: 115 目标目录路径文本；缺少映射配置时回退为本地相对展示路径
+        """
+        root_str = root or self._root_for_path(str(file_path)) or ""
+        rel = rel_parent if rel_parent is not None else self._relative_parent(
+            file_path, root_str or None
+        )
+        mapping = self._mapping_for_root(root_str) or self._mapping_for_path(file_path)
+        target = str((mapping or {}).get("target") or "").strip()
+        if not target:
+            return self._display_parent(file_path, root_str or None, rel)
+        folder = PurePosixPath(target)
+        if self._keep_structure and rel:
+            folder = folder / rel
+        return folder.as_posix()
 
     def _load_state(self) -> Dict[str, Any]:
         """
