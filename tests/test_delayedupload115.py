@@ -547,6 +547,51 @@ def test_history_trimmed(plugin_factory, tmp_path):
     assert data["history"][-1]["key"] == "history:10:/x"
 
 
+def test_history_items_include_size_and_elapsed(plugin_factory, tmp_path):
+    """历史记录接口返回格式化后的文件大小与耗时（旧记录缺少 size 时回退本地文件大小）。"""
+    plugin, _ = plugin_factory(FakeU115())
+    now = time.time()
+    file_a = tmp_path / "a.mkv"
+    file_a.write_bytes(b"a" * 2048)
+    file_b = tmp_path / "b.mkv"
+    file_b.write_bytes(b"b" * 1024)
+    state = plugin._state
+    plugin._record_history(
+        state,
+        {
+            "time": now,
+            "path": str(file_a),
+            "name": "a.mkv",
+            "action": "uploaded",
+            "message": "/a.mkv",
+            "elapsed": 12.4,
+            "size": 2048,
+        },
+    )
+    plugin._record_history(
+        state,
+        {
+            "time": now,
+            "path": str(file_b),
+            "name": "b.mkv",
+            "action": "failed",
+            "message": "boom",
+            "elapsed": 0.4,
+        },
+    )
+    plugin.save_data("state", state)
+    items = plugin.api_state()["data"]["history"]
+    # 历史记录按时间倒序返回：最新一条是 b.mkv
+    assert items[0]["name"] == "b.mkv"
+    assert items[0]["size"] == "1.0 KB"
+    assert items[0]["elapsed"] == "不足 1 秒"
+    assert items[0]["action_tone"] == "error"
+    assert items[1]["name"] == "a.mkv"
+    assert items[1]["size"] == "2.0 KB"
+    assert items[1]["elapsed"] == "12 秒"
+    assert items[1]["action_tone"] == "success"
+
+
 def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     """Vue 配置页依赖 get_form 返回完整默认配置，覆盖所有配置项。"""
     plugin, _ = plugin_factory(FakeU115())

@@ -708,7 +708,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.44"
+    plugin_version = "0.5.46"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1490,6 +1490,7 @@ class DelayedUpload115(_PluginBase):
         watching = state.get("watching") if isinstance(state.get("watching"), dict) else {}
         pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
         failed = state.get("failed") if isinstance(state.get("failed"), dict) else {}
+        processed = state.get("processed") if isinstance(state.get("processed"), dict) else {}
         history = state.get("history") if isinstance(state.get("history"), list) else []
         current = state.get("current") if isinstance(state.get("current"), dict) else None
 
@@ -1652,6 +1653,7 @@ class DelayedUpload115(_PluginBase):
                 "failed": ("失败", "error"),
             }.get(action, (action or "-", "neutral"))
             elapsed = entry.get("elapsed")
+            entry_size = _history_entry_size(entry, processed)
             recent.append(
                 {
                     "key": f"history:{entry.get('time')}:{entry.get('path')}",
@@ -1660,6 +1662,7 @@ class DelayedUpload115(_PluginBase):
                     "name": Path(str(entry.get("path") or "")).name,
                     "message": str(entry.get("message") or ""),
                     "time": _format_short_time(entry.get("time")),
+                    "size": _format_size(entry_size) if entry_size > 0 else "",
                     "elapsed": "" if elapsed is None else _format_elapsed(elapsed),
                 }
             )

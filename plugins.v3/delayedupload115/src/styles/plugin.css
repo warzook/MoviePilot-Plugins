@@ -830,8 +830,9 @@
 }
 
 .du-dark .du-tab--active {
-  background: rgba(255, 255, 255, 0.11);
-  box-shadow: none;
+  background: rgba(88, 221, 163, 0.16);
+  color: #f2fff8;
+  box-shadow: inset 0 0 0 1px rgba(88, 221, 163, 0.42);
 }
 
 .du-tab-count {
@@ -951,6 +952,47 @@
 
 .du-dot-sep {
   opacity: 0.55;
+}
+
+/* 历史记录：文件大小与耗时（耗时按结果着色） */
+.du-history-size {
+  font-variant-numeric: tabular-nums;
+}
+
+.du-history-elapsed {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.du-history-elapsed--success {
+  color: rgb(var(--v-theme-success, 21, 128, 61));
+}
+
+.du-history-elapsed--info {
+  color: rgb(var(--v-theme-info, 29, 78, 216));
+}
+
+.du-history-elapsed--error {
+  color: rgb(var(--v-theme-error, 185, 28, 28));
+}
+
+.du-history-elapsed--neutral {
+  color: var(--du-ink-2);
+}
+
+.du-shell.du-dark .du-history-elapsed--success {
+  color: #6ee7a0;
+}
+
+.du-shell.du-dark .du-history-elapsed--info {
+  color: #93c5fd;
+}
+
+.du-shell.du-dark .du-history-elapsed--error {
+  color: #fca5a5;
 }
 
 /* 上传时间（队列关键参数） */
