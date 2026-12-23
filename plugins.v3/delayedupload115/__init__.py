@@ -240,18 +240,28 @@ def _mark_rapid_upload_from_response(
 
 def _ensure_upload_init_watch(client: Any) -> None:
     """
-    为 115 客户端实例包装 `_request_api`，观察 upload/init 是否返回秒传。
+    为 115 客户端实例安装/刷新 upload/init 秒传观察器（不改动主程序类）。
 
-    包装只安装一次且不改动主程序类；多线程上传各自通过线程局部追踪帧隔离。
+    插件热重载后共享的 115 实例可能仍持有旧模块安装的包装，其闭包引用旧模块的
+    线程局部追踪状态，导致新模块上传的秒传标记丢失；因此每次上传前都用当前模块
+    重新包装，并复用首次记录的原始调用链避免包装层层嵌套。多线程上传各自通过
+    线程局部追踪帧隔离。
 
     :param client: 115 存储适配器实例
     """
-    original = getattr(client, "_request_api", None)
-    if not callable(original) or getattr(client, "_du115_upload_watch", False):
+    current = getattr(client, "_request_api", None)
+    if not callable(current):
         return
+    base = getattr(client, "_du115_request_api_base", None)
+    if not callable(base):
+        base = current
+        try:
+            client._du115_request_api_base = base
+        except Exception:  # pylint: disable=broad-except
+            return
 
     def watched_request(*args: Any, **kwargs: Any) -> Any:
-        result = original(*args, **kwargs)
+        result = base(*args, **kwargs)
         _mark_rapid_upload_from_response(args, kwargs, result)
         return result
 
@@ -795,7 +805,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.49"
+    plugin_version = "0.5.50"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30

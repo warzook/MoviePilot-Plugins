@@ -1971,6 +1971,38 @@ def test_history_distinguishes_rapid_and_normal_upload(plugin_factory, tmp_path)
     assert items["b.mkv"]["rapid"] is False
 
 
+def test_upload_rapid_watch_survives_plugin_reload():
+    """插件热重载后共享的 115 实例仍能识别秒传：旧模块的观察器不应吞掉标记。"""
+
+    class SharedClient:
+        def _request(self, method, endpoint, result_key=None, **kwargs):
+            return {"state": True, "data": {"status": 2}}
+
+        _request_api = _request
+
+    client = SharedClient()
+    first = _load_plugin_module()
+    first._ensure_upload_init_watch(client)
+    reloaded = _load_plugin_module()
+    reloaded._ensure_upload_init_watch(client)
+
+    frame = reloaded._begin_upload_rapid_track()
+    try:
+        client._request_api("POST", "/open/upload/init", data={"file_name": "a.mkv"})
+    finally:
+        rapid = reloaded._end_upload_rapid_track(frame)
+    assert rapid is True
+    # 重复刷新包装不会改变原始调用结果，也不会层层嵌套导致多次打标
+    reloaded._ensure_upload_init_watch(client)
+    frame = reloaded._begin_upload_rapid_track()
+    try:
+        result = client._request_api("POST", "/open/upload/init", data={"file_name": "a.mkv"})
+    finally:
+        rapid = reloaded._end_upload_rapid_track(frame)
+    assert rapid is True
+    assert result["data"]["status"] == 2
+
+
 def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
     """秒传返回二次抽样校验时按服务端区间计算 sign_val 再次提交。"""
     target = tmp_path / "verify.mkv"
