@@ -978,7 +978,7 @@
 }
 
 .du-history-elapsed--rapid {
-  color: #0e7490;
+  color: #0b81a0;
 }
 
 .du-history-elapsed--info {
@@ -1076,9 +1076,9 @@
 }
 
 .du-chip--rapid {
-  color: #0e7490;
-  background: rgba(6, 182, 212, 0.11);
-  border-color: rgba(6, 182, 212, 0.24);
+  color: #0b81a0;
+  background: rgba(6, 182, 212, 0.08);
+  border-color: rgba(6, 182, 212, 0.34);
 }
 
 .du-chip--info {
