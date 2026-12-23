@@ -175,6 +175,93 @@ def _apply_api_throttle(client: Any) -> Any:
     return client
 
 
+# 当前线程正在进行的上传追踪栈（记录 upload/init 是否返回秒传 status=2）
+_UPLOAD_RAPID_TRACK = threading.local()
+
+
+def _begin_upload_rapid_track() -> Dict[str, Any]:
+    """
+    开始追踪当前线程的一次上传是否命中 115 秒传。
+
+    :return: 本次上传的追踪帧（rapid 标记）
+    """
+    frame: Dict[str, Any] = {"rapid": False}
+    frames = getattr(_UPLOAD_RAPID_TRACK, "frames", None)
+    if not isinstance(frames, list):
+        frames = []
+        _UPLOAD_RAPID_TRACK.frames = frames
+    frames.append(frame)
+    return frame
+
+
+def _end_upload_rapid_track(frame: Dict[str, Any]) -> bool:
+    """
+    结束当前线程的上传追踪并返回是否命中秒传。
+
+    :param frame: `_begin_upload_rapid_track` 返回的追踪帧
+    :return: 命中 115 秒传时返回 True
+    """
+    frames = getattr(_UPLOAD_RAPID_TRACK, "frames", None)
+    if isinstance(frames, list):
+        for index in range(len(frames) - 1, -1, -1):
+            if frames[index] is frame:
+                frames.pop(index)
+                break
+    return bool(frame.get("rapid"))
+
+
+def _mark_current_upload_rapid() -> None:
+    """将当前线程正在追踪的上传标记为命中 115 秒传。"""
+    frames = getattr(_UPLOAD_RAPID_TRACK, "frames", None)
+    if isinstance(frames, list) and frames:
+        frames[-1]["rapid"] = True
+
+
+def _mark_rapid_upload_from_response(
+    args: Tuple[Any, ...], kwargs: Dict[str, Any], result: Any
+) -> None:
+    """
+    识别 115 `upload/init` 响应中的秒传结果（data.status == 2）并标记当前上传。
+
+    :param args: `_request_api` 位置参数
+    :param kwargs: `_request_api` 关键字参数
+    :param result: `_request_api` 返回值
+    """
+    frames = getattr(_UPLOAD_RAPID_TRACK, "frames", None)
+    if not isinstance(frames, list) or not frames:
+        return
+    endpoint = args[1] if len(args) > 1 else kwargs.get("endpoint")
+    if endpoint != "/open/upload/init":
+        return
+    data = result.get("data") if isinstance(result, dict) else None
+    if isinstance(data, dict) and str(data.get("status")) == "2":
+        frames[-1]["rapid"] = True
+
+
+def _ensure_upload_init_watch(client: Any) -> None:
+    """
+    为 115 客户端实例包装 `_request_api`，观察 upload/init 是否返回秒传。
+
+    包装只安装一次且不改动主程序类；多线程上传各自通过线程局部追踪帧隔离。
+
+    :param client: 115 存储适配器实例
+    """
+    original = getattr(client, "_request_api", None)
+    if not callable(original) or getattr(client, "_du115_upload_watch", False):
+        return
+
+    def watched_request(*args: Any, **kwargs: Any) -> Any:
+        result = original(*args, **kwargs)
+        _mark_rapid_upload_from_response(args, kwargs, result)
+        return result
+
+    try:
+        client._request_api = watched_request
+        client._du115_upload_watch = True
+    except Exception:  # pylint: disable=broad-except
+        return
+
+
 def _is_risk_limit_message(message: str) -> bool:
     """
     判断上传失败信息是否由 115 风控/限流导致。
@@ -708,7 +795,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.47"
+    plugin_version = "0.5.49"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1647,11 +1734,16 @@ class DelayedUpload115(_PluginBase):
             if not isinstance(entry, dict):
                 continue
             action = str(entry.get("action") or "")
-            action_label, action_tone = {
-                "uploaded": ("上传成功", "success"),
-                "skipped": ("跳过", "info"),
-                "failed": ("失败", "error"),
-            }.get(action, (action or "-", "neutral"))
+            rapid = action == "uploaded" and bool(entry.get("rapid"))
+            if action == "uploaded":
+                action_label, action_tone = (
+                    ("秒传成功", "rapid") if rapid else ("上传成功", "success")
+                )
+            else:
+                action_label, action_tone = {
+                    "skipped": ("跳过", "info"),
+                    "failed": ("失败", "error"),
+                }.get(action, (action or "-", "neutral"))
             elapsed = entry.get("elapsed")
             entry_size = _history_entry_size(entry, processed)
             recent.append(
@@ -1659,6 +1751,7 @@ class DelayedUpload115(_PluginBase):
                     "key": f"history:{entry.get('time')}:{entry.get('path')}",
                     "action_label": action_label,
                     "action_tone": action_tone,
+                    "rapid": rapid,
                     "name": Path(str(entry.get("path") or "")).name,
                     "message": str(entry.get("message") or ""),
                     "time": _format_short_time(entry.get("time")),
@@ -2371,6 +2464,7 @@ class DelayedUpload115(_PluginBase):
         )
         # 登记活动上传后立即写入「校验 0%」，避免准备目录/检查存在性期间卡片没有百分比
         _start_check_progress(path)
+        rapid_frame = _begin_upload_rapid_track()
         upload_started = time.time()
         try:
             try:
@@ -2380,6 +2474,7 @@ class DelayedUpload115(_PluginBase):
             except Exception as err:  # pylint: disable=broad-except
                 status, message = "failed", f"上传到 115 异常: {err}"
         finally:
+            rapid = _end_upload_rapid_track(rapid_frame)
             elapsed_seconds = max(0.0, time.time() - upload_started)
             self._unregister_active_upload(path)
         if status == "deferred":
@@ -2406,6 +2501,7 @@ class DelayedUpload115(_PluginBase):
             "mtime": stat.st_mtime,
             "root": root_str,
             "rel_parent": rel_parent,
+            "rapid": bool(rapid) and status == "uploaded",
         }
 
     def _process_upload(
@@ -2501,6 +2597,7 @@ class DelayedUpload115(_PluginBase):
             state["pending"].pop(path, None)
             state["failed"].pop(path, None)
             entry["action"] = "uploaded"
+            entry["rapid"] = bool(result.get("rapid"))
             event["action"] = "uploaded"
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】上传成功: {local_path.name} -> {message}")
@@ -2876,9 +2973,15 @@ class DelayedUpload115(_PluginBase):
         except Exception as err:  # pylint: disable=broad-except
             logger.debug(f"【115延迟上传】查询目标文件是否存在失败 {remote_path}: {err}")
 
+        _ensure_upload_init_watch(u115)
         if self._rapid_only:
             # 仅秒传模式：不实际传输文件内容，云端没有相同文件时按失败处理
-            return self._rapid_upload_only(u115, dir_item, local_path, remote_path)
+            status, message = self._rapid_upload_only(
+                u115, dir_item, local_path, remote_path
+            )
+            if status == "uploaded":
+                _mark_current_upload_rapid()
+            return status, message
         self._install_sha1_progress(u115, local_path)
         try:
             uploaded = u115.upload(dir_item, local_path, local_path.name)

@@ -1902,8 +1902,12 @@ def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
     assert str(target) not in state["pending"]
     assert state["history"][-1]["action"] == "uploaded"
     assert state["history"][-1]["message"] == "/待整理/rapid.mkv"
+    assert state["history"][-1]["rapid"] is True
 
     payload = plugin.api_state()["data"]
+    assert payload["history"][0]["action_label"] == "秒传成功"
+    assert payload["history"][0]["action_tone"] == "rapid"
+    assert payload["history"][0]["rapid"] is True
     assert payload["settings"]["rapid_only"] is True
     rows = {row["label"]: row["value"] for row in payload["config_rows"]}
     assert rows["仅秒传模式"] == "是"
@@ -1918,6 +1922,53 @@ def test_rapid_only_mode_uploads_without_transfer(plugin_factory, tmp_path):
     tones = {row["label"]: row["tone"] for row in payload["config_rows"]}
     assert rows["发送通知"] == "否"
     assert tones["发送通知"] == "error"
+
+
+def test_history_distinguishes_rapid_and_normal_upload(plugin_factory, tmp_path):
+    """历史记录区分秒传与普通上传：upload/init 返回 status=2 记「秒传成功」。"""
+
+    class InitUploadFakeU115(FakeU115):
+        def __init__(self, rapid_names):
+            super().__init__()
+            self.rapid_names = set(rapid_names)
+
+        def _request_api(self, method, endpoint, result_key=None, **kwargs):
+            name = (kwargs.get("data") or {}).get("file_name")
+            return {
+                "state": True,
+                "data": {"status": 2 if name in self.rapid_names else 1},
+            }
+
+        def upload(self, dir_item, local_path: Path, name: str):
+            self._request_api(
+                "POST", "/open/upload/init", data={"file_name": name}
+            )
+            return FakeDir(str(dir_item.path) + name, item_type="file")
+
+    fake = InitUploadFakeU115({"a.mkv"})
+    write_file(tmp_path / "a.mkv", b"rapid", mtime=1000)
+    write_file(tmp_path / "b.mkv", b"normal", mtime=1000)
+    plugin, store = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True
+    )
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+
+    raw = {entry["name"]: entry for entry in store["state"]["history"]}
+    assert raw["a.mkv"]["action"] == "uploaded"
+    assert raw["a.mkv"]["rapid"] is True
+    assert raw["b.mkv"]["action"] == "uploaded"
+    assert raw["b.mkv"]["rapid"] is False
+
+    items = {item["name"]: item for item in plugin.api_state()["data"]["history"]}
+    assert items["a.mkv"]["action_label"] == "秒传成功"
+    assert items["a.mkv"]["action_tone"] == "rapid"
+    assert items["a.mkv"]["rapid"] is True
+    assert items["b.mkv"]["action_label"] == "上传成功"
+    assert items["b.mkv"]["action_tone"] == "success"
+    assert items["b.mkv"]["rapid"] is False
 
 
 def test_rapid_only_mode_supports_sign_check(plugin_factory, tmp_path):
