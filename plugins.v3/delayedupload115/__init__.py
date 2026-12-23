@@ -805,7 +805,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.52"
+    plugin_version = "0.5.53"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -1752,7 +1752,7 @@ class DelayedUpload115(_PluginBase):
             else:
                 action_label, action_tone = {
                     "skipped": ("跳过", "info"),
-                    "failed": ("失败", "error"),
+                    "failed": ("上传失败", "error"),
                 }.get(action, (action or "-", "neutral"))
             elapsed = entry.get("elapsed")
             entry_size = _history_entry_size(entry, processed)

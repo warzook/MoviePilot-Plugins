@@ -901,7 +901,7 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
     assert failed_files[1]["retry_text"] == ""
 
     history = data["history"]
-    assert [item["action_label"] for item in history] == ["上传成功", "失败"]
+    assert [item["action_label"] for item in history] == ["上传成功", "上传失败"]
     assert [item["action_tone"] for item in history] == ["success", "error"]
     assert history[0]["name"] == "ok.mkv"
     assert history[0]["elapsed"] == "1 分 15 秒"
