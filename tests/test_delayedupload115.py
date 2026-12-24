@@ -1375,6 +1375,7 @@ def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
     assert fields["🔵 待上传"] == "0"
     assert fields["🟠 观察中"] == "0"
     assert fields["🔴 失败"] == "0"
+    assert fields["秒传成功"] == "0"
     assert fields["上传成功"] == "1"
     assert fields["上传失败"] == "0"
     assert fields["当前待上传"] == "0"
@@ -1448,12 +1449,12 @@ def test_failure_notification_reports_retry_and_final(plugin_factory, tmp_path):
     assert len(sent) == 6
 
 
-def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
-    """目标已存在同名文件被跳过时也视为扫描变化并推送通知。"""
+def test_skipped_upload_does_not_notify(plugin_factory, tmp_path):
+    """目标已存在同名文件被跳过时只记历史与 processed，不推送通知。"""
     target = tmp_path / "c.mkv"
     write_file(target, b"c", mtime=1000)
     fake = FakeU115(existing={"/待整理/c.mkv"})
-    plugin, _ = plugin_factory(
+    plugin, store = plugin_factory(
         fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
     )
     sent = []
@@ -1462,17 +1463,10 @@ def test_skipped_upload_sends_notification(plugin_factory, tmp_path):
     plugin._scan_once(2000)
     plugin._scan_once(2100)
     plugin._scan_once(2160)
-    assert len(sent) == 1
-    payload = sent[0]
-    assert payload["template_vars"]["skipped"] == 1
-    assert "已存在" in payload["text"]
-    rich = payload["rich_content"]
-    fields = {item.label: item.value for item in rich.fields}
-    assert fields["已存在跳过"] == "1"
-    assert fields["本轮完成"] == "1"
-    item_block = next(block for block in rich.blocks if block.title == "c.mkv")
-    assert item_block.text == "目标文件夹已有同名文件：/待整理"
+    assert sent == []
     assert not fake.uploaded
+    assert str(target) in store["state"]["processed"]
+    assert store["state"]["history"][-1]["action"] == "skipped"
 
 
 def test_batch_due_files_uploaded_in_one_scan(plugin_factory, tmp_path):
@@ -1546,13 +1540,6 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
             "root": "/downloads/剧集",
             "rel_parent": "S01",
         },
-        {
-            "name": "跳过电影.mkv",
-            "action": "skipped",
-            "message": "115 已存在同名文件: /待刮削/电影/跳过电影.mkv",
-            "root": "/downloads/电影",
-            "rel_parent": "",
-        },
     ]
     content = plugin._build_notification_content(
         events, pending_count=3, now=1000, footer="测试页脚"
@@ -1562,12 +1549,12 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
         ("🔵 待上传", "3"),
         ("🟠 观察中", "0"),
         ("🔴 失败", "0"),
+        ("秒传成功", "0"),
         ("上传成功", "1"),
-        ("已存在跳过", "1"),
         ("上传失败", "1"),
         ("结果不确定", "1"),
         ("当前待上传", "3"),
-        ("本轮完成", "2"),
+        ("本轮完成", "1"),
     ]
     headings = [block.title for block in content.blocks if block.text is None]
     assert headings == [
@@ -1575,7 +1562,6 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
         "⏳ 重试中 · 1",
         "⚠️ 结果不确定 · 1",
         "✅ 上传成功 · 1",
-        "⏭ 已存在跳过 · 1",
     ]
     details = {block.title: block.text for block in content.blocks if block.text is not None}
     assert details["失败剧集.mkv"] == (
@@ -1590,13 +1576,12 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
     assert details["成功剧集.mkv"] == (
         "[剧集/S01] 已上传至 /待刮削/剧集/某剧 (2026) [tmdid=1]/Season 1"
     )
-    assert details["跳过电影.mkv"] == (
-        "[电影] 目标文件夹已有同名文件：/待刮削/电影"
-    )
     assert content.footer == "测试页脚"
     plain = content.plain_text()
     assert "当前待上传: 3" in plain
-    assert "本轮完成: 2" in plain
+    assert "本轮完成: 1" in plain
+    assert "已存在跳过" not in plain
+    assert not any(block.title == "跳过电影.mkv" for block in content.blocks)
 
 
 def test_get_notification_types_declares_scan_result(plugin_factory):
@@ -1612,19 +1597,25 @@ def test_get_notification_types_declares_scan_result(plugin_factory):
     assert item.sample.title == mod._NOTICE_TITLE
     assert item.sample.content is not None
     assert item.sample.content.title == mod._NOTICE_TITLE
-    assert item.sample.variables["uploaded"] == 1
+    assert item.sample.variables["uploaded"] == 2
+    assert item.sample.variables["rapid"] == 1
+    assert item.sample.variables["normal_uploaded"] == 1
     assert item.sample.variables["failed"] == 0
     assert item.sample.variables["retrying"] == 1
     assert "示例电影.mkv" in item.sample.text
-    assert item.sample.variables["today_uploaded"] == 1
+    assert item.sample.variables["today_uploaded"] == 2
     assert item.sample.variables["watching"] == 1
     assert item.sample.variables["failed_total"] == 1
     sample_fields = {field.label: field.value for field in item.sample.content.fields}
-    assert sample_fields["🟢 今日成功"] == "1"
+    assert sample_fields["🟢 今日成功"] == "2"
     assert sample_fields["🔵 待上传"] == "2"
     assert sample_fields["🟠 观察中"] == "1"
     assert sample_fields["🔴 失败"] == "1"
-    assert sample_fields["本轮完成"] == "1"
+    assert sample_fields["秒传成功"] == "1"
+    assert sample_fields["上传成功"] == "1"
+    assert "已存在跳过" not in sample_fields
+    assert "skipped" not in item.sample.variables
+    assert sample_fields["本轮完成"] == "2"
     assert sample_fields["当前待上传"] == "2"
     sample_uploaded = next(
         block for block in item.sample.content.blocks if block.title == "示例电影.mkv"
@@ -1969,6 +1960,60 @@ def test_history_distinguishes_rapid_and_normal_upload(plugin_factory, tmp_path)
     assert items["b.mkv"]["action_label"] == "上传成功"
     assert items["b.mkv"]["action_tone"] == "success"
     assert items["b.mkv"]["rapid"] is False
+
+
+def test_notification_splits_rapid_and_normal_upload(plugin_factory, tmp_path):
+    """上传成功通知区分秒传成功与普通上传成功的数量与分组明细。"""
+
+    class InitUploadFakeU115(FakeU115):
+        def __init__(self, rapid_names):
+            super().__init__()
+            self.rapid_names = set(rapid_names)
+
+        def _request_api(self, method, endpoint, result_key=None, **kwargs):
+            name = (kwargs.get("data") or {}).get("file_name")
+            return {
+                "state": True,
+                "data": {"status": 2 if name in self.rapid_names else 1},
+            }
+
+        def upload(self, dir_item, local_path: Path, name: str):
+            self._request_api("POST", "/open/upload/init", data={"file_name": name})
+            return FakeDir(str(dir_item.path) + name, item_type="file")
+
+    fake = InitUploadFakeU115({"a.mkv"})
+    write_file(tmp_path / "a.mkv", b"rapid", mtime=1000)
+    write_file(tmp_path / "b.mkv", b"normal", mtime=1000)
+    plugin, _ = plugin_factory(
+        fake, delay_minutes=1, stable_seconds=0, upload_existing=True, notify=True
+    )
+    sent = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._scan_once(2000)
+    plugin._scan_once(2100)
+    plugin._scan_once(2160)
+    assert len(sent) == 1
+
+    payload = sent[0]
+    content = payload["rich_content"]
+    fields = {item.label: item.value for item in content.fields}
+    assert fields["秒传成功"] == "1"
+    assert fields["上传成功"] == "1"
+    assert fields["本轮完成"] == "2"
+    assert payload["template_vars"]["uploaded"] == 2
+    assert payload["template_vars"]["rapid"] == 1
+    assert payload["template_vars"]["normal_uploaded"] == 1
+    events = {item["name"]: item for item in payload["template_vars"]["events"]}
+    assert events["a.mkv"]["rapid"] is True
+    assert events["b.mkv"]["rapid"] is False
+
+    headings = [block.title for block in content.blocks if block.text is None]
+    assert "⚡ 秒传成功 · 1" in headings
+    assert "✅ 上传成功 · 1" in headings
+    details = {block.title: block.text for block in content.blocks if block.text is not None}
+    assert details["a.mkv"] == "已上传至 /待整理"
+    assert details["b.mkv"] == "已上传至 /待整理"
 
 
 def test_upload_rapid_watch_survives_plugin_reload():

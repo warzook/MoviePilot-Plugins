@@ -805,7 +805,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.54"
+    plugin_version = "0.5.56"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -985,14 +985,16 @@ class DelayedUpload115(_PluginBase):
         """
         统计扫描事件中各上传结果的数量。
 
-        可重试的失败计入 retrying，仅达到重试上限的最终失败计入 failed。
+        可重试的失败计入 retrying，仅达到重试上限的最终失败计入 failed；
+        `uploaded` 为本轮上传成功总数（含秒传），其中秒传成功数另计入 `rapid`；
+        「已存在跳过」不进入通知，因此不参与统计。
 
         :param events: 本轮扫描产生的事件列表
         :return: 按动作分类的数量字典
         """
         counts = {
             "uploaded": 0,
-            "skipped": 0,
+            "rapid": 0,
             "failed": 0,
             "retrying": 0,
             "uncertain": 0,
@@ -1004,6 +1006,10 @@ class DelayedUpload115(_PluginBase):
                     counts["retrying"] += 1
                 else:
                     counts["failed"] += 1
+            elif action == "uploaded":
+                counts["uploaded"] += 1
+                if event.get("rapid"):
+                    counts["rapid"] += 1
             elif action in counts:
                 counts[action] += 1
         return counts
@@ -1039,20 +1045,6 @@ class DelayedUpload115(_PluginBase):
             return ""
         parent = PurePosixPath(text).parent.as_posix()
         return "" if parent in ("", ".") else parent
-
-    def _skipped_detail(self, message: str) -> str:
-        """
-        精简单个「已存在跳过」事件的通知说明，去掉重复的文件名。
-
-        :param message: 上传结果说明
-        :return: 通知用说明文本
-        """
-        prefix = "115 已存在同名文件:"
-        if message.startswith(prefix):
-            folder = self._remote_folder(message[len(prefix) :].strip())
-            if folder:
-                return f"目标文件夹已有同名文件：{folder}"
-        return message
 
     def _uncertain_detail(self, message: str) -> str:
         """
@@ -1092,8 +1084,6 @@ class DelayedUpload115(_PluginBase):
         elif action == "uploaded":
             folder = self._remote_folder(message)
             detail = f"已上传至 {folder}" if folder else message
-        elif action == "skipped":
-            detail = self._skipped_detail(message)
         elif action == "uncertain":
             detail = self._uncertain_detail(message)
         else:
@@ -1124,7 +1114,7 @@ class DelayedUpload115(_PluginBase):
         counts = self._notice_counts(events)
         roots = {str(event.get("root") or "") for event in events if event.get("root")}
         show_source = len(roots) > 1
-        processed = counts["uploaded"] + counts["skipped"]
+        processed = counts["uploaded"]
         summary = overview or {}
         fields = [
             NotificationField(
@@ -1137,8 +1127,10 @@ class DelayedUpload115(_PluginBase):
                 "🟠 观察中", str(int(summary.get("watching", 0) or 0))
             ),
             NotificationField("🔴 失败", str(int(summary.get("failed", 0) or 0))),
-            NotificationField("上传成功", str(counts["uploaded"])),
-            NotificationField("已存在跳过", str(counts["skipped"])),
+            NotificationField("秒传成功", str(counts["rapid"])),
+            NotificationField(
+                "上传成功", str(counts["uploaded"] - counts["rapid"])
+            ),
             NotificationField("上传失败", str(counts["failed"])),
             NotificationField("结果不确定", str(counts["uncertain"])),
             NotificationField("当前待上传", str(pending_count)),
@@ -1149,8 +1141,8 @@ class DelayedUpload115(_PluginBase):
             ("failed", "❌ 上传失败"),
             ("retrying", "⏳ 重试中"),
             ("uncertain", "⚠️ 结果不确定"),
+            ("rapid", "⚡ 秒传成功"),
             ("uploaded", "✅ 上传成功"),
-            ("skipped", "⏭ 已存在跳过"),
         )
         for action, label in groups:
             if action == "failed":
@@ -1166,6 +1158,18 @@ class DelayedUpload115(_PluginBase):
                     for event in events
                     if event.get("action") == "failed"
                     and event.get("retry_seconds") is not None
+                ]
+            elif action == "rapid":
+                rows = [
+                    event
+                    for event in events
+                    if event.get("action") == "uploaded" and event.get("rapid")
+                ]
+            elif action == "uploaded":
+                rows = [
+                    event
+                    for event in events
+                    if event.get("action") == "uploaded" and not event.get("rapid")
                 ]
             else:
                 rows = [event for event in events if event.get("action") == action]
@@ -1220,7 +1224,8 @@ class DelayedUpload115(_PluginBase):
         summary = overview or {}
         return {
             "uploaded": counts["uploaded"],
-            "skipped": counts["skipped"],
+            "rapid": counts["rapid"],
+            "normal_uploaded": counts["uploaded"] - counts["rapid"],
             "failed": counts["failed"],
             "retrying": counts["retrying"],
             "uncertain": counts["uncertain"],
@@ -1232,6 +1237,7 @@ class DelayedUpload115(_PluginBase):
                 {
                     "name": str(event.get("name") or ""),
                     "action": str(event.get("action") or ""),
+                    "rapid": bool(event.get("rapid")),
                     "message": str(event.get("message") or "")[:_NOTICE_MESSAGE_LIMIT],
                 }
                 for event in events
@@ -1283,7 +1289,15 @@ class DelayedUpload115(_PluginBase):
             {
                 "name": "示例电影.mkv",
                 "action": "uploaded",
+                "rapid": True,
                 "message": "/待整理/示例电影.mkv",
+                "root": "/downloads/待上传115",
+                "rel_parent": "",
+            },
+            {
+                "name": "示例纪录片.mkv",
+                "action": "uploaded",
+                "message": "/待整理/示例纪录片.mkv",
                 "root": "/downloads/待上传115",
                 "rel_parent": "",
             },
@@ -1298,7 +1312,7 @@ class DelayedUpload115(_PluginBase):
             },
         ]
         sample_overview = {
-            "today_uploaded": 1,
+            "today_uploaded": 2,
             "pending": 2,
             "watching": 1,
             "failed": 1,
@@ -1314,7 +1328,7 @@ class DelayedUpload115(_PluginBase):
             PluginNotificationType(
                 type=_NOTICE_TYPE,
                 name="上传结果通知",
-                description="扫描过程中有文件上传成功、跳过或失败时发送结果汇总",
+                description="扫描过程中有文件上传成功或失败时发送结果汇总",
                 sample=PluginNotificationSample(
                     title=_NOTICE_TITLE,
                     text=sample_text,
@@ -2585,6 +2599,7 @@ class DelayedUpload115(_PluginBase):
         rel_parent = str(result.get("rel_parent") or "")
         fingerprint = _fingerprint(size, mtime_value)
 
+        skipped_only = False
         entry: Dict[str, Any] = {
             "time": now,
             "path": path,
@@ -2609,6 +2624,7 @@ class DelayedUpload115(_PluginBase):
             entry["action"] = "uploaded"
             entry["rapid"] = bool(result.get("rapid"))
             event["action"] = "uploaded"
+            event["rapid"] = entry["rapid"]
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】上传成功: {local_path.name} -> {message}")
             if self._delete_after_upload:
@@ -2618,9 +2634,10 @@ class DelayedUpload115(_PluginBase):
             state["pending"].pop(path, None)
             state["failed"].pop(path, None)
             entry["action"] = "skipped"
-            event["action"] = "skipped"
             self._record_history(state, entry)
             logger.info(f"【115延迟上传】跳过 {local_path.name}: {message}")
+            # 已存在跳过只记历史，不进入通知事件
+            skipped_only = True
         elif status == "uncertain":
             # 写入结果不确定：不自动重试，交由人工核对
             state["processed"][path] = fingerprint
@@ -2679,7 +2696,7 @@ class DelayedUpload115(_PluginBase):
                     f"{_format_wait(retry_seconds)}后重试: {message}"
                 )
         self.save_data(_STATE_KEY, state)
-        return event
+        return None if skipped_only else event
 
     def _defer_upload_job(
         self,
