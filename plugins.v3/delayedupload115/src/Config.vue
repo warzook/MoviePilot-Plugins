@@ -24,6 +24,7 @@ const LIMITS = {
   stable_seconds: [0, 3600, '秒', '期间无大小或修改时间变化才算稳定'],
   scan_interval_minutes: [1, 60, '分钟', '后台定时扫描的间隔'],
   qps_limit: [1, 10, '次/秒', '限制插件调用 115 接口的频率'],
+  history_limit: [10, 1000, '条', '历史记录最多保留多少条'],
 }
 
 const DEFAULTS = {
@@ -39,6 +40,7 @@ const DEFAULTS = {
   rapid_only: false,
   notify: false,
   rich_notify: true,
+  history_limit: 100,
   onlyonce: false,
 }
 
@@ -59,6 +61,7 @@ function hydrate(config) {
   draft.rapid_only = Boolean(merged.rapid_only)
   draft.notify = Boolean(merged.notify)
   draft.rich_notify = Boolean(merged.rich_notify)
+  draft.history_limit = merged.history_limit ?? DEFAULTS.history_limit
 }
 
 hydrate(props.initialConfig)
@@ -128,6 +131,7 @@ function handleSave() {
     rapid_only: Boolean(draft.rapid_only),
     notify: Boolean(draft.notify),
     rich_notify: Boolean(draft.rich_notify),
+    history_limit: clamp('history_limit'),
     onlyonce: Boolean(draft.onlyonce),
   }
   emit('save', complete)
@@ -338,13 +342,35 @@ onMounted(() => {
             <VSwitch v-model="draft.rapid_only" :color="ACCENT" hide-details density="compact" />
           </div>
         </div>
+        <div class="du-form-grid">
+          <div class="du-field">
+            <label class="du-field-label" for="du-history-limit">历史记录上限</label>
+            <VTextField
+              id="du-history-limit"
+              v-model="draft.history_limit"
+              type="number"
+              :min="LIMITS.history_limit[0]"
+              :max="LIMITS.history_limit[1]"
+              step="1"
+              suffix="条"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+              :color="ACCENT"
+              :error-messages="fieldErrors('history_limit')"
+            />
+            <div class="du-field-hint">
+              范围 {{ LIMITS.history_limit[0] }}~{{ LIMITS.history_limit[1] }} 条，超出后自动移除最早的记录
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- 通知 -->
       <section class="du-card du-form-card">
         <div class="du-section-head">
           <h2 class="du-section-title">通知</h2>
-          <p class="du-section-desc">仅扫描产生上传成功、跳过或失败等变化时推送</p>
+          <p class="du-section-desc">仅扫描产生上传成功或失败等变化时推送</p>
         </div>
         <div class="du-options">
           <div class="du-option">

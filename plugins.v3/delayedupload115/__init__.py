@@ -52,7 +52,7 @@ _CHECK_PREFIX_BYTES = 128 * 1024 * 1024
 
 # 插件数据 key：扫描状态、待上传队列与历史
 _STATE_KEY = "state"
-# 历史记录保留条数
+# 历史记录默认保留条数
 _HISTORY_LIMIT = 100
 # 上传失败后的重试间隔（秒）：依次等待 30 分钟、1.5 小时、3 小时、6 小时、12 小时
 _RETRY_DELAYS_SECONDS = (30 * 60, 90 * 60, 180 * 60, 360 * 60, 720 * 60)
@@ -70,6 +70,8 @@ _MAX_SCAN_MINUTES = 60
 _MIN_QPS_LIMIT = 1
 _MAX_QPS_LIMIT = 10
 _DEFAULT_QPS_LIMIT = 1
+_MIN_HISTORY_LIMIT = 10
+_MAX_HISTORY_LIMIT = 1000
 # 115 目标目录解析结果缓存有效期（秒）
 _FOLDER_CACHE_TTL = 300.0
 # 触发 115 风控/限流后的冷却暂停时长（秒）
@@ -805,7 +807,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.56"
+    plugin_version = "0.5.57"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -831,6 +833,8 @@ class DelayedUpload115(_PluginBase):
     _notify: bool = False
     # 富文本通知：开启时附带结构化内容，关闭时仅发送纯文本
     _rich_notify: bool = True
+    # 历史记录最多保留条数
+    _history_limit: int = _HISTORY_LIMIT
 
     # 扫描锁与内存状态
     _scan_lock: Optional[threading.Lock] = None
@@ -907,6 +911,12 @@ class DelayedUpload115(_PluginBase):
         self._onlyonce = _as_bool(config.get("onlyonce"))
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
+        self._history_limit = _bounded_int(
+            config.get("history_limit"),
+            _HISTORY_LIMIT,
+            _MIN_HISTORY_LIMIT,
+            _MAX_HISTORY_LIMIT,
+        )
         if self._scan_lock is None:
             self._scan_lock = threading.Lock()
         if self._state_lock is None:
@@ -930,6 +940,8 @@ class DelayedUpload115(_PluginBase):
             )
         with self._state_lock:
             self._state = self._load_state() if self._mappings else None
+            if self._trim_history(self._state):
+                self.save_data(_STATE_KEY, self._state)
         for mapping in self._mappings:
             local_dir = mapping["local"]
             if local_dir and not Path(local_dir).is_absolute():
@@ -962,6 +974,7 @@ class DelayedUpload115(_PluginBase):
                 "qps_limit": self._qps_limit,
                 "notify": self._notify,
                 "rich_notify": self._rich_notify,
+                "history_limit": self._history_limit,
                 "onlyonce": False,
             }
         )
@@ -1754,7 +1767,7 @@ class DelayedUpload115(_PluginBase):
             )
 
         recent: List[Dict[str, Any]] = []
-        for entry in list(reversed(history))[: _HISTORY_LIMIT]:
+        for entry in list(reversed(history))[: self._history_limit]:
             if not isinstance(entry, dict):
                 continue
             action = str(entry.get("action") or "")
@@ -1848,7 +1861,7 @@ class DelayedUpload115(_PluginBase):
                 "failed_files": failed_files,
                 "history": recent,
                 "history_total": len(history),
-                "history_limit": _HISTORY_LIMIT,
+                "history_limit": self._history_limit,
                 "config_rows": self._config_rows(),
             },
         }
@@ -1902,6 +1915,7 @@ class DelayedUpload115(_PluginBase):
             ("仅秒传模式", "是" if self._rapid_only else "否"),
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
+            ("历史记录上限", f"{self._history_limit} 条"),
         ]
         result: List[Dict[str, str]] = []
         for label, value in rows:
@@ -1962,6 +1976,7 @@ class DelayedUpload115(_PluginBase):
                 "qps_limit": _DEFAULT_QPS_LIMIT,
                 "notify": False,
                 "rich_notify": True,
+                "history_limit": _HISTORY_LIMIT,
                 "onlyonce": False,
             },
         )
@@ -3415,15 +3430,31 @@ class DelayedUpload115(_PluginBase):
             _run_locked(lambda: self.save_data(_STATE_KEY, state))
         return filled
 
-    @staticmethod
-    def _record_history(state: Dict[str, Any], entry: Dict[str, Any]) -> None:
+    def _trim_history(self, state: Optional[Dict[str, Any]]) -> bool:
         """
-        向状态内的历史记录追加一条并截断到上限。
+        将状态内的历史记录截断到当前配置的保留上限。
+
+        :param state: 插件状态字典（可为 None）
+        :return: 发生了截断返回 True
+        """
+        if not isinstance(state, dict):
+            return False
+        history = state.get("history")
+        if not isinstance(history, list):
+            return False
+        limit = self._history_limit
+        if len(history) <= limit:
+            return False
+        del history[: len(history) - limit]
+        return True
+
+    def _record_history(self, state: Dict[str, Any], entry: Dict[str, Any]) -> None:
+        """
+        向状态内的历史记录追加一条并截断到配置的上限。
 
         :param state: 插件状态字典
         :param entry: 历史条目
         """
         history = state.setdefault("history", [])
         history.append(entry)
-        if len(history) > _HISTORY_LIMIT:
-            del history[: len(history) - _HISTORY_LIMIT]
+        self._trim_history(state)

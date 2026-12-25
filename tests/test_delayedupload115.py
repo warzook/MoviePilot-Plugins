@@ -547,6 +547,63 @@ def test_history_trimmed(plugin_factory, tmp_path):
     assert data["history"][-1]["key"] == "history:10:/x"
 
 
+def test_history_limit_configurable(plugin_factory, tmp_path):
+    """历史记录保留条数可通过配置指定，并按新上限裁剪、反映到状态接口。"""
+    plugin, _ = plugin_factory(FakeU115(), history_limit=20)
+    state = plugin._state
+    for index in range(25):
+        plugin._record_history(
+            state,
+            {"time": index, "path": "/x", "name": "x", "action": "uploaded", "message": ""},
+        )
+    assert len(state["history"]) == 20
+    assert state["history"][0]["time"] == 5
+    plugin.save_data("state", state)
+    data = plugin.api_state()["data"]
+    assert data["history_limit"] == 20
+    assert len(data["history"]) == 20
+    assert data["history_total"] == 20
+    config_rows = {row["label"]: row["value"] for row in data["config_rows"]}
+    assert config_rows["历史记录上限"] == "20 条"
+
+
+def test_history_limit_defaults_and_bounds(plugin_factory):
+    """历史记录上限默认 100 条，越界值按 10~1000 收敛。"""
+    default_plugin, _ = plugin_factory(FakeU115())
+    assert default_plugin._history_limit == mod._HISTORY_LIMIT == 100
+    assert default_plugin.get_form()[1]["history_limit"] == 100
+
+    low_plugin, _ = plugin_factory(FakeU115(), history_limit=1)
+    assert low_plugin._history_limit == mod._MIN_HISTORY_LIMIT == 10
+
+    high_plugin, _ = plugin_factory(FakeU115(), history_limit=9999)
+    assert high_plugin._history_limit == mod._MAX_HISTORY_LIMIT == 1000
+
+    bad_plugin, _ = plugin_factory(FakeU115(), history_limit="abc")
+    assert bad_plugin._history_limit == 100
+
+
+def test_history_trimmed_on_init(plugin_factory, tmp_path):
+    """降低历史记录上限后重新初始化，已保存的超额历史会立即裁剪。"""
+    plugin, store = plugin_factory(FakeU115(), history_limit=10)
+    entries = [
+        {"time": index, "path": "/x", "name": "x", "action": "uploaded", "message": ""}
+        for index in range(30)
+    ]
+    plugin.save_data("state", {"monitor_dir": str(tmp_path), "history": entries})
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "history_limit": 12,
+        }
+    )
+    assert len(plugin._state["history"]) == 12
+    assert plugin._state["history"][0]["time"] == 18
+    assert len(store["state"]["history"]) == 12
+
+
 def test_history_items_include_size_and_elapsed(plugin_factory, tmp_path):
     """历史记录接口返回格式化后的文件大小与耗时（旧记录缺少 size 时回退本地文件大小）。"""
     plugin, _ = plugin_factory(FakeU115())
@@ -624,6 +681,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
         "rapid_only",
         "notify",
         "rich_notify",
+        "history_limit",
         "onlyonce",
     }
     assert defaults["enabled"] is False
@@ -637,6 +695,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["rapid_only"] is False
     assert defaults["notify"] is False
     assert defaults["rich_notify"] is True
+    assert defaults["history_limit"] == 100
     assert defaults["onlyonce"] is False
 
 
@@ -928,9 +987,10 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
-    assert "延迟上传" in labels and len(labels) == 12
+    assert "延迟上传" in labels and len(labels) == 13
     assert "仅秒传模式" in labels
     assert "接口限速" in labels
+    assert "历史记录上限" in labels
 
 
 def test_upload_starts_check_progress_before_preparation(
