@@ -1442,9 +1442,12 @@ def test_notification_only_sent_when_scan_has_changes(plugin_factory, tmp_path):
     assert fields["本轮完成"] == "1"
     assert len(content.fields) == 10
     assert all(not item.full_width for item in content.fields)
-    item_block = next(block for block in content.blocks if block.title == "a.mkv")
-    # 通知正文不再重复标题中的文件名，只展示所在目录
-    assert item_block.text == "已上传至 /待整理"
+    assert len(content.blocks) == 1
+    item_block = content.blocks[0]
+    assert item_block.title == "✅ 上传成功 · 1"
+    assert item_block.collapsed is True
+    # 折叠明细中仍按「文件名：说明」展示，正文只展示所在目录
+    assert item_block.text == "a.mkv：已上传至 /待整理"
     assert payload["template_vars"]["uploaded"] == 1
     assert payload["template_vars"]["failed"] == 0
     assert payload["template_vars"]["today_uploaded"] == 1
@@ -1556,8 +1559,11 @@ def test_batch_due_files_uploaded_in_one_scan(plugin_factory, tmp_path):
     assert fields["上传成功"] == "5"
     assert fields["本轮完成"] == "5"
     assert fields["当前待上传"] == "0"
-    titles = {block.title for block in content.blocks if block.text is not None}
-    assert titles == {f"ep{index}.mkv" for index in range(5)}
+    assert [block.title for block in content.blocks] == ["✅ 上传成功 · 5"]
+    assert content.blocks[0].collapsed is True
+    assert set(content.blocks[0].text.split("\n")) == {
+        f"ep{index}.mkv：已上传至 /待整理" for index in range(5)
+    }
 
     # 后续没有上传变化，不再重复推送
     plugin._scan_once(3000)
@@ -1616,32 +1622,34 @@ def test_notification_content_groups_and_compact_details(plugin_factory):
         ("当前待上传", "3"),
         ("本轮完成", "1"),
     ]
-    headings = [block.title for block in content.blocks if block.text is None]
-    assert headings == [
+    # 所有状态分组都默认折叠，展开后按「文件名：说明」逐条列出
+    assert [block.title for block in content.blocks] == [
         "❌ 上传失败 · 1",
         "⏳ 重试中 · 1",
         "⚠️ 结果不确定 · 1",
         "✅ 上传成功 · 1",
     ]
-    details = {block.title: block.text for block in content.blocks if block.text is not None}
-    assert details["失败剧集.mkv"] == (
-        "[剧集/S01] 第 1 次失败，10 分钟后重试：上传到 115 异常: 网络超时"
+    assert all(block.collapsed for block in content.blocks)
+    assert all(block.text is not None for block in content.blocks)
+    details = {block.title: block.text for block in content.blocks}
+    assert details["❌ 上传失败 · 1"] == (
+        "最终失败剧集.mkv：[剧集/S01] 已达重试上限（共尝试 4 次）：上传到 115 异常: 权限不足"
     )
-    assert details["最终失败剧集.mkv"] == (
-        "[剧集/S01] 已达重试上限（共尝试 4 次）：上传到 115 异常: 权限不足"
+    assert details["⏳ 重试中 · 1"] == (
+        "失败剧集.mkv：[剧集/S01] 第 1 次失败，10 分钟后重试：上传到 115 异常: 网络超时"
     )
-    assert details["待核对电影.mkv"] == (
-        "[电影] 上传结果不确定，请人工核对：/待刮削/电影（连接中断）"
+    assert details["⚠️ 结果不确定 · 1"] == (
+        "待核对电影.mkv：[电影] 上传结果不确定，请人工核对：/待刮削/电影（连接中断）"
     )
-    assert details["成功剧集.mkv"] == (
-        "[剧集/S01] 已上传至 /待刮削/剧集/某剧 (2026) [tmdid=1]/Season 1"
+    assert details["✅ 上传成功 · 1"] == (
+        "成功剧集.mkv：[剧集/S01] 已上传至 /待刮削/剧集/某剧 (2026) [tmdid=1]/Season 1"
     )
     assert content.footer == "测试页脚"
     plain = content.plain_text()
     assert "当前待上传: 3" in plain
     assert "本轮完成: 1" in plain
     assert "已存在跳过" not in plain
-    assert not any(block.title == "跳过电影.mkv" for block in content.blocks)
+    assert not any("跳过电影" in (block.text or "") for block in content.blocks)
 
 
 def test_get_notification_types_declares_scan_result(plugin_factory):
@@ -1677,10 +1685,11 @@ def test_get_notification_types_declares_scan_result(plugin_factory):
     assert "skipped" not in item.sample.variables
     assert sample_fields["本轮完成"] == "2"
     assert sample_fields["当前待上传"] == "2"
-    sample_uploaded = next(
-        block for block in item.sample.content.blocks if block.title == "示例电影.mkv"
-    )
-    assert sample_uploaded.text == "已上传至 /待整理"
+    sample_blocks = {block.title: block for block in item.sample.content.blocks}
+    assert sample_blocks["⚡ 秒传成功 · 1"].collapsed is True
+    assert sample_blocks["⚡ 秒传成功 · 1"].text == "示例电影.mkv：已上传至 /待整理"
+    assert sample_blocks["✅ 上传成功 · 1"].collapsed is True
+    assert sample_blocks["✅ 上传成功 · 1"].text == "示例纪录片.mkv：已上传至 /待整理"
 
 
 def test_due_files_upload_two_concurrently(plugin_factory, tmp_path, monkeypatch):
@@ -2068,12 +2077,14 @@ def test_notification_splits_rapid_and_normal_upload(plugin_factory, tmp_path):
     assert events["a.mkv"]["rapid"] is True
     assert events["b.mkv"]["rapid"] is False
 
-    headings = [block.title for block in content.blocks if block.text is None]
-    assert "⚡ 秒传成功 · 1" in headings
-    assert "✅ 上传成功 · 1" in headings
-    details = {block.title: block.text for block in content.blocks if block.text is not None}
-    assert details["a.mkv"] == "已上传至 /待整理"
-    assert details["b.mkv"] == "已上传至 /待整理"
+    assert [block.title for block in content.blocks] == [
+        "⚡ 秒传成功 · 1",
+        "✅ 上传成功 · 1",
+    ]
+    assert all(block.collapsed for block in content.blocks)
+    details = {block.title: block.text for block in content.blocks}
+    assert details["⚡ 秒传成功 · 1"] == "a.mkv：已上传至 /待整理"
+    assert details["✅ 上传成功 · 1"] == "b.mkv：已上传至 /待整理"
 
 
 def test_upload_rapid_watch_survives_plugin_reload():
@@ -2530,8 +2541,8 @@ def test_notification_waits_for_whole_batch_to_finish(
     assert plugin._notice_events == []
 
 
-def test_notification_folds_large_status_groups(plugin_factory):
-    """同类上传结果超过 5 条时合并为一条默认折叠的明细块，展开后保留全部文件。"""
+def test_notification_folds_all_status_groups(plugin_factory):
+    """所有状态分组（重试中、秒传成功、上传成功等）默认折叠，展开后保留全部文件。"""
     plugin, _ = plugin_factory(FakeU115())
     events = []
     for index in range(6):
@@ -2576,15 +2587,22 @@ def test_notification_folds_large_status_groups(plugin_factory):
     assert collapsed[1].text.split("\n") == [
         f"成功{index}.mkv：已上传至 /待整理" for index in range(6)
     ]
-    # 折叠分组不再逐文件生成独立明细块
-    assert [block.title for block in content.blocks if block.text is None] == []
+    # 每个分组只有一条折叠块，不再生成单独的标题行或逐文件明细块
+    assert [block.title for block in content.blocks] == [
+        "⏳ 重试中 · 6",
+        "✅ 上传成功 · 6",
+    ]
+    assert all(block.text is not None and block.collapsed for block in content.blocks)
 
-    # 不超过阈值时仍保持逐文件明细
+    # 分组内数量很少（<= 5）时同样默认折叠
     small = plugin._build_notification_content(
         events[6:11], pending_count=0, now=1000, footer="测试页脚"
     )
-    assert not any(getattr(block, "collapsed", False) for block in small.blocks)
-    assert any(block.title == "成功0.mkv" for block in small.blocks)
+    assert [block.title for block in small.blocks] == ["✅ 上传成功 · 5"]
+    assert small.blocks[0].collapsed is True
+    assert small.blocks[0].text.split("\n") == [
+        f"成功{index}.mkv：已上传至 /待整理" for index in range(5)
+    ]
 
 
 def test_wait_notes_use_hours_and_minutes(plugin_factory, monkeypatch, tmp_path):
