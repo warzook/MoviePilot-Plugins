@@ -29,6 +29,9 @@ onMounted(() => {
       :source-plugin-id="props.sourcePluginId"
       :show-switch="props.show_switch"
       :nav-key="props.navKey"
+      @switch="emit('switch')"
+      @close="emit('close')"
+      @action="emit('action', $event)"
     />
   </div>
 </template>
