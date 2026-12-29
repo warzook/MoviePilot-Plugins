@@ -40,6 +40,7 @@ const DEFAULTS = {
   rapid_only: false,
   notify: false,
   rich_notify: true,
+  show_sidebar_nav: true,
   history_limit: 100,
   onlyonce: false,
 }
@@ -61,6 +62,7 @@ function hydrate(config) {
   draft.rapid_only = Boolean(merged.rapid_only)
   draft.notify = Boolean(merged.notify)
   draft.rich_notify = Boolean(merged.rich_notify)
+  draft.show_sidebar_nav = merged.show_sidebar_nav !== false
   draft.history_limit = merged.history_limit ?? DEFAULTS.history_limit
 }
 
@@ -131,6 +133,7 @@ function handleSave() {
     rapid_only: Boolean(draft.rapid_only),
     notify: Boolean(draft.notify),
     rich_notify: Boolean(draft.rich_notify),
+    show_sidebar_nav: Boolean(draft.show_sidebar_nav),
     history_limit: clamp('history_limit'),
     onlyonce: Boolean(draft.onlyonce),
   }
@@ -186,6 +189,13 @@ onMounted(() => {
               <div class="du-option-hint">关闭后停止后台定时扫描</div>
             </div>
             <VSwitch v-model="draft.enabled" :color="ACCENT" hide-details density="compact" />
+          </div>
+          <div class="du-option">
+            <div class="du-option-text">
+              <div class="du-option-label">显示侧栏入口</div>
+              <div class="du-option-hint">在 MoviePilot 主界面侧栏「整理」分组显示插件入口</div>
+            </div>
+            <VSwitch v-model="draft.show_sidebar_nav" :color="ACCENT" hide-details density="compact" />
           </div>
           <div class="du-option">
             <div class="du-option-text">

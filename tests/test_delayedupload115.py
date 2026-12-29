@@ -487,6 +487,55 @@ def test_config_clamping_and_normalization(plugin_factory, tmp_path):
     assert plugin2._target_folder == "/a/b/c"
 
 
+def test_sidebar_nav_registration_and_toggle(plugin_factory, tmp_path):
+    """启用且开启配置时注册主界面侧栏入口，可单独关闭入口或随插件停用隐藏。"""
+    plugin, _ = plugin_factory(FakeU115(), show_sidebar_nav=True)
+    assert plugin.get_sidebar_nav() == [
+        {
+            "nav_key": "main",
+            "title": "115延迟上传",
+            "icon": "mdi-cloud-upload-outline",
+            "section": "organize",
+            "permission": "manage",
+            "order": 46,
+        }
+    ]
+
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "show_sidebar_nav": False,
+        }
+    )
+    assert plugin.get_sidebar_nav() == []
+    rows = {row["label"]: row["value"] for row in plugin.api_state()["data"]["config_rows"]}
+    assert rows["显示侧栏入口"] == "否"
+
+    plugin.init_plugin(
+        {
+            "enabled": False,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "show_sidebar_nav": True,
+        }
+    )
+    assert plugin.get_sidebar_nav() == []
+
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "show_sidebar_nav": True,
+        }
+    )
+    assert len(plugin.get_sidebar_nav()) == 1
+    rows = {row["label"]: row["value"] for row in plugin.api_state()["data"]["config_rows"]}
+    assert rows["显示侧栏入口"] == "是"
+
+
 def test_service_registration_and_vue_mode(plugin_factory, tmp_path):
     """启用时注册 interval 扫描服务；Vue 模式下表单/详情页返回空壳并暴露状态接口。"""
     fake = FakeU115()
@@ -681,6 +730,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
         "rapid_only",
         "notify",
         "rich_notify",
+        "show_sidebar_nav",
         "history_limit",
         "onlyonce",
     }
@@ -695,6 +745,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["rapid_only"] is False
     assert defaults["notify"] is False
     assert defaults["rich_notify"] is True
+    assert defaults["show_sidebar_nav"] is True
     assert defaults["history_limit"] == 100
     assert defaults["onlyonce"] is False
 
@@ -987,9 +1038,10 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
-    assert "延迟上传" in labels and len(labels) == 13
+    assert "延迟上传" in labels and len(labels) == 14
     assert "仅秒传模式" in labels
     assert "接口限速" in labels
+    assert "显示侧栏入口" in labels
     assert "历史记录上限" in labels
 
 

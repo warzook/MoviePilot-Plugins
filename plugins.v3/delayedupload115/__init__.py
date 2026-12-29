@@ -805,7 +805,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "0.5.59"
+    plugin_version = "0.5.60"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -831,6 +831,8 @@ class DelayedUpload115(_PluginBase):
     _notify: bool = False
     # 富文本通知：开启时附带结构化内容，关闭时仅发送纯文本
     _rich_notify: bool = True
+    # 侧栏入口：开启时在 MoviePilot 主界面侧边栏显示插件入口
+    _show_sidebar_nav: bool = True
     # 历史记录最多保留条数
     _history_limit: int = _HISTORY_LIMIT
 
@@ -909,6 +911,7 @@ class DelayedUpload115(_PluginBase):
         self._onlyonce = _as_bool(config.get("onlyonce"))
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
+        self._show_sidebar_nav = _as_bool(config.get("show_sidebar_nav"), True)
         self._history_limit = _bounded_int(
             config.get("history_limit"),
             _HISTORY_LIMIT,
@@ -972,6 +975,7 @@ class DelayedUpload115(_PluginBase):
                 "qps_limit": self._qps_limit,
                 "notify": self._notify,
                 "rich_notify": self._rich_notify,
+                "show_sidebar_nav": self._show_sidebar_nav,
                 "history_limit": self._history_limit,
                 "onlyonce": False,
             }
@@ -1901,6 +1905,7 @@ class DelayedUpload115(_PluginBase):
             ("上传成功后删除源文件", "是" if self._delete_after_upload else "否"),
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
             ("仅秒传模式", "是" if self._rapid_only else "否"),
+            ("显示侧栏入口", "是" if self._show_sidebar_nav else "否"),
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
             ("历史记录上限", f"{self._history_limit} 条"),
@@ -1964,6 +1969,7 @@ class DelayedUpload115(_PluginBase):
                 "qps_limit": _DEFAULT_QPS_LIMIT,
                 "notify": False,
                 "rich_notify": True,
+                "show_sidebar_nav": True,
                 "history_limit": _HISTORY_LIMIT,
                 "onlyonce": False,
             },
@@ -1976,6 +1982,25 @@ class DelayedUpload115(_PluginBase):
         :return: None
         """
         return None
+
+    def get_sidebar_nav(self) -> List[Dict[str, Any]]:
+        """
+        向主界面侧栏注册「115延迟上传」全页入口（可在设置中关闭）。
+
+        :return: 侧栏导航项列表；未启用或关闭侧栏入口时为空
+        """
+        if not self._enabled or not self._show_sidebar_nav:
+            return []
+        return [
+            {
+                "nav_key": "main",
+                "title": self.plugin_name,
+                "icon": "mdi-cloud-upload-outline",
+                "section": "organize",
+                "permission": "manage",
+                "order": 46,
+            }
+        ]
 
     def _mapping_for_root(self, root: Optional[str]) -> Optional[Dict[str, str]]:
         """
