@@ -195,32 +195,42 @@ class PlaybackReportClient:
                     response.close()
         return []
 
-    def item(self, item_id: str) -> Optional[Dict[str, Any]]:
+    def item(self, item_id: str, user_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
         读取单个媒体条目详情（用于把单集解析到剧集 SeriesId）。
 
+        Emby / Jellyfin 的条目详情接口需要携带用户上下文，否则可能拿不到
+        SeriesId；优先走 /Users/{userId}/Items/{itemId}，无用户时再退回通用路由。
+
         :param item_id: 媒体条目 ID
+        :param user_id: 可选用户 ID，用于用户维度条目详情接口
         :return: 条目详情字典；失败返回 None
         """
         if not _ID_PATTERN.match(str(item_id or "")):
             return None
-        for prefix in self._prefixes():
-            response = None
-            try:
-                response = _request_utils(self._timeout).get_res(
-                    url=self._url(prefix, f"/Items/{item_id}"),
-                    params={"api_key": self.connection.api_key},
-                )
-                if response is None or response.status_code not in (200, 204):
-                    continue
-                data = response.json()
-                if isinstance(data, dict):
-                    return data
-            except Exception as error:
-                logger.debug(f"读取条目 {item_id} 失败：{error}")
-            finally:
-                if response is not None:
-                    response.close()
+        routes: List[str] = []
+        safe_user = str(user_id or "").strip()
+        if _ID_PATTERN.match(safe_user):
+            routes.append(f"/Users/{safe_user}/Items/{item_id}")
+        routes.append(f"/Items/{item_id}")
+        for route in routes:
+            for prefix in self._prefixes():
+                response = None
+                try:
+                    response = _request_utils(self._timeout).get_res(
+                        url=self._url(prefix, route),
+                        params={"api_key": self.connection.api_key},
+                    )
+                    if response is None or response.status_code not in (200, 204):
+                        continue
+                    data = response.json()
+                    if isinstance(data, dict) and data:
+                        return data
+                except Exception as error:
+                    logger.debug(f"读取条目 {item_id} 失败：{error}")
+                finally:
+                    if response is not None:
+                        response.close()
         return None
 
     def poster(

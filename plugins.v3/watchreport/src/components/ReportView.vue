@@ -1437,7 +1437,7 @@ onBeforeUnmount(() => {
 }
 .wr-poster-row {
   display: grid;
-  grid-template-columns: 26px 40px 1fr auto;
+  grid-template-columns: 26px 42px 1fr auto;
   align-items: center;
   gap: 11px;
   padding: 7px 9px;
@@ -1458,8 +1458,8 @@ onBeforeUnmount(() => {
   color: var(--accent-strong);
 }
 .wr-poster {
-  width: 40px;
-  height: 56px;
+  width: 42px;
+  height: 63px;
   border-radius: 8px;
   flex: none;
   display: grid;

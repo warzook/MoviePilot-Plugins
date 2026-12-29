@@ -112,7 +112,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.1.3"
+    plugin_version = "0.1.4"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -420,7 +420,9 @@ class WatchReport(_PluginBase):
         cached = self._series_cache.get(key)
         if cached:
             return cached
-        detail = client.item(item_id) or {}
+        users = self._cached_users(client, server_name)
+        detail_user = str(users[0].get("id") or "") if users else ""
+        detail = client.item(item_id, user_id=detail_user or None) or {}
         series_id = str(detail.get("SeriesId") or "").strip()
         poster_id = series_id or item_id
         self._series_cache[key] = poster_id

@@ -58,8 +58,10 @@ class FakeClient:
             {"id": "u2", "name": "Alice"},
         ]
 
-    def item(self, item_id: str):
-        """单集条目返回 SeriesId。"""
+    def item(self, item_id: str, user_id: Optional[str] = None):
+        """单集条目返回 SeriesId，并记录用户上下文。"""
+        self.item_calls = getattr(self, "item_calls", [])
+        self.item_calls.append((item_id, user_id))
         return {"Id": item_id, "SeriesId": "series-1", "Type": "Episode"}
 
     def poster(self, item_id: str):
@@ -528,6 +530,42 @@ def test_ranking_resolves_series_poster():
     assert data["tvs"][0]["poster_item_id"] == "series-1"
     assert data["tvs"][0]["plays"] == 2
     assert data["tvs"][0]["duration"] == 700
+
+
+def test_client_item_prefers_user_route(monkeypatch):
+    """条目详情优先携带用户上下文，避免拿不到 SeriesId 退回单集剧照。"""
+    import sys
+
+    client_mod = sys.modules["watchreport_test_pkg.client"]
+    calls: List[str] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"Id": "e1", "SeriesId": "s1"}
+
+        def close(self):
+            pass
+
+    class FakeUtils:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        def get_res(self, url, params=None):
+            calls.append(url)
+            if "/Users/u1/Items/e1" in url:
+                return FakeResponse()
+            return None
+
+    monkeypatch.setattr(client_mod, "_request_utils", lambda timeout: FakeUtils(timeout))
+    connection = client_mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    client = client_mod.PlaybackReportClient(connection)
+    detail = client.item("e1", user_id="u1")
+    assert detail["SeriesId"] == "s1"
+    assert calls[0] == "http://emby/emby/Users/u1/Items/e1"
 
 
 def test_users_api_requires_admin():
