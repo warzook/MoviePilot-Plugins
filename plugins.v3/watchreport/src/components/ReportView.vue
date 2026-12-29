@@ -11,7 +11,6 @@ const props = defineProps({
   sourcePluginId: { type: String, default: '' },
   showSwitch: { type: Boolean, default: true },
   showClose: { type: Boolean, default: false },
-  settingsMode: { type: String, default: 'switch' },
   navKey: { type: String, default: 'main' },
 })
 
@@ -19,16 +18,7 @@ const emit = defineEmits(['action', 'close', 'switch', 'layout'])
 
 const host = usePluginHost(props)
 
-const showSettings = computed(
-  () => props.showSwitch || props.settingsMode === 'navigate' || host.surface.value === 'app',
-)
-
-function openSettings() {
-  if ((props.settingsMode === 'navigate' || host.surface.value === 'app') && host.openSettings()) {
-    return
-  }
-  emit('switch')
-}
+const showSettings = computed(() => props.showSwitch)
 
 const ACCENT = fmt.ACCENT
 const POSTER_GRADIENTS = [
@@ -497,7 +487,7 @@ onBeforeUnmount(() => {
           class="wr-icon-btn"
           title="设置"
           aria-label="设置"
-          @click="openSettings"
+          @click="emit('switch')"
         >
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3" />

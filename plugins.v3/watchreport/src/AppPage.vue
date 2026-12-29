@@ -20,8 +20,7 @@ defineProps({
       :plugin-id="pluginId"
       :source-plugin-id="sourcePluginId"
       :nav-key="navKey"
-      :show-switch="true"
-      settings-mode="navigate"
+      :show-switch="false"
     />
   </div>
 </template>
