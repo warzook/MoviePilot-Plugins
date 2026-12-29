@@ -48,12 +48,12 @@ const host = usePluginHost(props)
   width: 100%;
   max-width: 66rem;
   margin: 0 auto;
-  border-radius: 16px;
-  background: #f4f6f8;
+  border-radius: 20px;
+  background: linear-gradient(180deg, #f0fcfc 0%, #e3f6f6 100%);
 }
 
 .du-app-panel--dark {
-  background: #0b1217;
+  background: #0b1a1a;
 }
 
 .du-app-page--native .du-app-panel {

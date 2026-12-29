@@ -17,7 +17,7 @@ const props = defineProps({
 const emit = defineEmits(['save', 'close', 'switch', 'layout'])
 
 const host = usePluginHost(props)
-const ACCENT = 'var(--du-accent, #2fa97c)'
+const ACCENT = 'var(--du-accent, #00c8c8)'
 
 const LIMITS = {
   delay_minutes: [1, 10080, '分钟', '文件稳定后等待多久再上传'],

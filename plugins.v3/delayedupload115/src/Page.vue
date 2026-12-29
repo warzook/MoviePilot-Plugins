@@ -105,7 +105,11 @@ const tabs = computed(() => {
 const heroSub = computed(() => {
   const data = state.value
   if (!data) return ''
-  if (!data.enabled) return '插件未启用，请点击右上角「设置」开启'
+  if (!data.enabled) {
+    return props.show_switch
+      ? '插件未启用，请点击右上角「设置」开启'
+      : '插件未启用，请在插件设置中启用'
+  }
   const parts = []
   if (data.last_scan_text) parts.push(`最后扫描 ${data.last_scan_text}`)
   const mappingCount = data.mappings?.length || 0
@@ -455,25 +459,31 @@ onBeforeUnmount(() => {
       <section v-if="activeTab === 'queue'" class="du-tab-panel" role="tabpanel">
         <div v-if="state.queue?.length" class="du-card du-card-list">
           <div v-for="item in state.queue" :key="item.key" class="du-item">
-            <div class="du-item-head">
-              <div class="du-item-title">
-                <div class="du-file-name">{{ item.name }}</div>
-                <div v-if="item.parent" class="du-file-parent">{{ item.parent }}</div>
+            <span class="du-item-icon" aria-hidden="true">
+              <VIcon icon="mdi-play" size="19" />
+            </span>
+            <div class="du-item-body">
+              <div class="du-file-name">{{ item.name }}</div>
+              <div v-if="item.parent || item.size" class="du-file-parent">
+                <span v-if="item.parent">{{ item.parent }}</span>
+                <template v-if="item.parent && item.size">
+                  <span class="du-dot-sep"> · </span>
+                </template>
+                <span v-if="item.size" class="du-file-size-inline">{{ item.size }}</span>
               </div>
-              <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
+              <div class="du-item-meta">
+                <span class="du-eta" :class="'du-eta--' + item.status_tone">
+                  <VIcon icon="mdi-clock-outline" size="14" class="du-eta-icon" aria-hidden="true" />
+                  <span>{{ item.due }}</span>
+                </span>
+                <template v-if="item.retry !== '—'">
+                  <span class="du-dot-sep">·</span>
+                  <span>重试 {{ item.retry }}</span>
+                </template>
+              </div>
+              <div v-if="item.note" class="du-file-note">{{ item.note }}</div>
             </div>
-            <div class="du-item-meta">
-              <span class="du-eta" :class="'du-eta--' + item.status_tone">
-                <VIcon icon="mdi-clock-outline" size="14" class="du-eta-icon" aria-hidden="true" />
-                <span>{{ item.due }}</span>
-              </span>
-              <span>{{ item.size }}</span>
-              <template v-if="item.retry !== '—'">
-                <span class="du-dot-sep">·</span>
-                <span>重试 {{ item.retry }}</span>
-              </template>
-            </div>
-            <div v-if="item.note" class="du-file-note">{{ item.note }}</div>
+            <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
           </div>
         </div>
         <div v-else class="du-empty">
@@ -490,21 +500,22 @@ onBeforeUnmount(() => {
         <template v-if="state.failed_files?.length">
           <div class="du-card du-card-list">
             <div v-for="item in state.failed_files" :key="item.key" class="du-item">
-              <div class="du-item-head">
-                <div class="du-item-title">
-                  <div class="du-file-name">{{ item.name }}</div>
-                  <div v-if="item.parent" class="du-file-parent">{{ item.parent }}</div>
+              <span class="du-item-icon du-item-icon--failed" aria-hidden="true">
+                <VIcon icon="mdi-alert-outline" size="19" />
+              </span>
+              <div class="du-item-body">
+                <div class="du-file-name">{{ item.name }}</div>
+                <div v-if="item.parent" class="du-file-parent">{{ item.parent }}</div>
+                <div class="du-item-meta">
+                  <span>{{ item.time }}</span>
+                  <template v-if="item.retry_text">
+                    <span class="du-dot-sep">·</span>
+                    <span>{{ item.retry_text }}</span>
+                  </template>
                 </div>
-                <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
+                <div v-if="item.message" class="du-file-note">{{ item.message }}</div>
               </div>
-              <div class="du-item-meta">
-                <span>{{ item.time }}</span>
-                <template v-if="item.retry_text">
-                  <span class="du-dot-sep">·</span>
-                  <span>{{ item.retry_text }}</span>
-                </template>
-              </div>
-              <div v-if="item.message" class="du-file-note">{{ item.message }}</div>
+              <span class="du-chip" :class="'du-chip--' + item.status_tone">{{ item.status_label }}</span>
             </div>
           </div>
           <div class="du-card du-advice">
@@ -536,31 +547,39 @@ onBeforeUnmount(() => {
           </div>
           <div class="du-card du-card-list">
             <div v-for="entry in state.history" :key="entry.key" class="du-item">
-              <div class="du-item-head">
-                <div class="du-item-title">
-                  <div class="du-file-name">{{ entry.name }}</div>
+              <span
+                class="du-item-icon du-item-icon--history"
+                :class="'du-item-icon--' + (entry.action_tone || 'neutral')"
+                aria-hidden="true"
+              >
+                <VIcon
+                  :icon="entry.action_tone === 'rapid' ? 'mdi-lightning-bolt' : entry.action_tone === 'error' ? 'mdi-alert-outline' : 'mdi-check'"
+                  size="19"
+                />
+              </span>
+              <div class="du-item-body">
+                <div class="du-file-name">{{ entry.name }}</div>
+                <div v-if="entry.message" class="du-file-parent du-history-msg">{{ entry.message }}</div>
+                <div class="du-item-meta">
+                  <span>{{ entry.time }}</span>
+                  <template v-if="entry.size">
+                    <span class="du-dot-sep">·</span>
+                    <span class="du-history-size">{{ entry.size }}</span>
+                  </template>
+                  <template v-if="entry.elapsed">
+                    <span class="du-dot-sep">·</span>
+                    <span
+                      class="du-history-elapsed"
+                      :class="'du-history-elapsed--' + (entry.action_tone || 'neutral')"
+                    >
+                      耗时 {{ entry.elapsed }}
+                    </span>
+                  </template>
                 </div>
-                <span class="du-chip" :class="'du-chip--' + entry.action_tone">
-                  {{ entry.action_label }}
-                </span>
               </div>
-              <div v-if="entry.message" class="du-file-parent du-history-msg">{{ entry.message }}</div>
-              <div class="du-item-meta">
-                <span>{{ entry.time }}</span>
-                <template v-if="entry.size">
-                  <span class="du-dot-sep">·</span>
-                  <span class="du-history-size">{{ entry.size }}</span>
-                </template>
-                <template v-if="entry.elapsed">
-                  <span class="du-dot-sep">·</span>
-                  <span
-                    class="du-history-elapsed"
-                    :class="'du-history-elapsed--' + (entry.action_tone || 'neutral')"
-                  >
-                    耗时 {{ entry.elapsed }}
-                  </span>
-                </template>
-              </div>
+              <span class="du-chip" :class="'du-chip--' + entry.action_tone">
+                {{ entry.action_label }}
+              </span>
             </div>
           </div>
         </template>
@@ -583,7 +602,13 @@ onBeforeUnmount(() => {
             </span>
           </div>
         </div>
-        <div class="du-panel-meta">修改配置请点击右上角「设置」。</div>
+        <div class="du-panel-meta">
+          {{
+            show_switch
+              ? '修改配置请点击右上角「设置」。'
+              : '修改配置请在插件设置中调整。'
+          }}
+        </div>
       </section>
     </template>
   </div>

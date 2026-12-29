@@ -2,26 +2,34 @@
  * 1. 只用 .du-* 类名与宿主主题变量，不覆盖 .v-* 宿主组件样式；
  * 2. vite.config.js 中的 du-host-cascade-shield 会为每条 .du-* 规则注入 :not(#du-host-shield)，
  *    避免宿主把插件样式表排到前面后被全局 reset（如 [type=button] { color: inherit }）覆盖；
- * 3. 颜色适配宿主亮/暗主题，App 端透明背景可直接透出原生动态背景。
+ * 3. 薄荷绿风格：亮色与暗色主题各自一套颜色变量，App 端透明背景可直接透出原生动态背景。
  */
 
 .du-shell {
-  --du-accent: #2fa97c;
+  --du-accent: #00c8c8;
+  --du-accent-strong: #00a8a8;
   --du-accent-ink: #ffffff;
-  --du-accent-soft: rgba(47, 169, 124, 0.13);
-  --du-card: rgba(255, 255, 255, 0.92);
-  --du-tile: rgba(15, 23, 42, 0.038);
-  --du-border: rgba(15, 23, 42, 0.09);
-  --du-border-strong: rgba(15, 23, 42, 0.15);
-  --du-ink: rgb(var(--v-theme-on-surface, 15, 23, 42));
-  --du-ink-2: rgba(var(--v-theme-on-surface, 15, 23, 42), 0.7);
-  --du-ink-3: rgba(var(--v-theme-on-surface, 15, 23, 42), 0.46);
-  --du-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
-  --du-sticky-bg: rgba(255, 255, 255, 0.92);
-  --du-radius: 16px;
+  --du-accent-soft: rgba(0, 200, 200, 0.12);
+  --du-accent-line: rgba(0, 200, 200, 0.42);
+  --du-info: #00a8a8;
+  --du-info-soft: rgba(0, 200, 200, 0.12);
+  --du-info-line: rgba(0, 200, 200, 0.24);
+  --du-card: #ffffff;
+  --du-tile: rgba(15, 82, 74, 0.045);
+  --du-border: rgba(15, 82, 74, 0.08);
+  --du-border-strong: rgba(15, 82, 74, 0.15);
+  --du-ink: #0f2e2a;
+  --du-ink-2: #4d6b66;
+  --du-ink-3: #8aa19c;
+  --du-shadow: 0 12px 30px rgba(16, 84, 74, 0.07);
+  --du-shadow-sm: 0 4px 12px rgba(16, 84, 74, 0.06);
+  --du-sticky-bg: rgba(255, 255, 255, 0.94);
+  --du-radius: 20px;
+  --du-icon-grad: linear-gradient(135deg, #33dede, #00c8c8);
+  --du-icon-shadow: 0 6px 14px rgba(0, 200, 200, 0.28);
 
   container: du / inline-size;
-  padding: 18px 20px calc(22px + max(env(safe-area-inset-bottom, 0px), var(--mp-safe-bottom, 0px)));
+  padding: 16px 20px calc(24px + max(env(safe-area-inset-bottom, 0px), var(--mp-safe-bottom, 0px)));
   color: var(--du-ink);
   font-size: 14px;
   line-height: 1.5;
@@ -35,28 +43,36 @@
 }
 
 .du-shell.du-dark {
-  --du-accent: #58dda3;
-  --du-accent-ink: #05281a;
-  --du-accent-soft: rgba(88, 221, 163, 0.15);
-  --du-card: rgba(255, 255, 255, 0.05);
-  --du-tile: rgba(255, 255, 255, 0.055);
+  --du-accent: #00c8c8;
+  --du-accent-strong: #00a8a8;
+  --du-accent-ink: #04211d;
+  --du-accent-soft: rgba(0, 200, 200, 0.16);
+  --du-accent-line: rgba(0, 200, 200, 0.45);
+  --du-info: #33dede;
+  --du-info-soft: rgba(0, 200, 200, 0.16);
+  --du-info-line: rgba(0, 200, 200, 0.28);
+  --du-card: rgba(255, 255, 255, 0.06);
+  --du-tile: rgba(255, 255, 255, 0.06);
   --du-border: rgba(255, 255, 255, 0.1);
-  --du-border-strong: rgba(255, 255, 255, 0.17);
-  --du-ink: #eef2f7;
-  --du-ink-2: rgba(238, 242, 247, 0.72);
-  --du-ink-3: rgba(238, 242, 247, 0.48);
+  --du-border-strong: rgba(255, 255, 255, 0.18);
+  --du-ink: #eef7f5;
+  --du-ink-2: rgba(238, 247, 245, 0.74);
+  --du-ink-3: rgba(238, 247, 245, 0.48);
   --du-shadow: none;
-  --du-sticky-bg: rgba(24, 28, 34, 0.92);
+  --du-shadow-sm: none;
+  --du-sticky-bg: rgba(18, 28, 27, 0.92);
+  --du-icon-grad: linear-gradient(135deg, #1ad6d6, #009c9c);
+  --du-icon-shadow: none;
 }
 
 .du-shell.du-dark .du-dot--success {
-  --du-tone: #4ade80;
-  --du-tone-soft: rgba(74, 222, 128, 0.16);
+  --du-tone: #4ade9c;
+  --du-tone-soft: rgba(74, 222, 156, 0.16);
 }
 
 .du-shell.du-dark .du-dot--info {
-  --du-tone: #60a5fa;
-  --du-tone-soft: rgba(96, 165, 250, 0.16);
+  --du-tone: #33dede;
+  --du-tone-soft: rgba(94, 234, 212, 0.16);
 }
 
 .du-shell.du-dark .du-dot--warning {
@@ -65,31 +81,39 @@
 }
 
 .du-shell.du-dark .du-metric--success {
-  --du-tone: #4ade80;
-  --du-tone-soft: rgba(74, 222, 128, 0.16);
-  --du-tone-bg: rgba(74, 222, 128, 0.1);
-  --du-tone-border: rgba(74, 222, 128, 0.24);
+  --du-tone: #4ade9c;
+  --du-tone-soft: rgba(74, 222, 156, 0.18);
+  --du-tone-bg: rgba(52, 211, 153, 0.1);
+  --du-tone-border: rgba(52, 211, 153, 0.22);
+  --du-tone-wave: rgba(52, 211, 153, 0.16);
+  --du-tone-grad: linear-gradient(135deg, #34d399, #10b981);
 }
 
 .du-shell.du-dark .du-metric--info {
-  --du-tone: #60a5fa;
-  --du-tone-soft: rgba(96, 165, 250, 0.16);
-  --du-tone-bg: rgba(96, 165, 250, 0.1);
-  --du-tone-border: rgba(96, 165, 250, 0.24);
+  --du-tone: #7dd3fc;
+  --du-tone-soft: rgba(125, 211, 252, 0.18);
+  --du-tone-bg: rgba(56, 189, 248, 0.1);
+  --du-tone-border: rgba(56, 189, 248, 0.22);
+  --du-tone-wave: rgba(56, 189, 248, 0.16);
+  --du-tone-grad: linear-gradient(135deg, #38bdf8, #0ea5e9);
 }
 
 .du-shell.du-dark .du-metric--warning {
-  --du-tone: #fbbf24;
-  --du-tone-soft: rgba(251, 191, 36, 0.16);
+  --du-tone: #fcd34d;
+  --du-tone-soft: rgba(252, 211, 77, 0.18);
   --du-tone-bg: rgba(251, 191, 36, 0.1);
-  --du-tone-border: rgba(251, 191, 36, 0.26);
+  --du-tone-border: rgba(251, 191, 36, 0.24);
+  --du-tone-wave: rgba(251, 191, 36, 0.16);
+  --du-tone-grad: linear-gradient(135deg, #fbbf24, #f59e0b);
 }
 
 .du-shell.du-dark .du-metric--error {
-  --du-tone: #f87171;
-  --du-tone-soft: rgba(248, 113, 113, 0.16);
+  --du-tone: #fca5a5;
+  --du-tone-soft: rgba(252, 165, 165, 0.18);
   --du-tone-bg: rgba(248, 113, 113, 0.1);
   --du-tone-border: rgba(248, 113, 113, 0.24);
+  --du-tone-wave: rgba(248, 113, 113, 0.16);
+  --du-tone-grad: linear-gradient(135deg, #f87171, #ef4444);
 }
 
 .du-shell.du-dark .du-chip--success {
@@ -105,9 +129,9 @@
 }
 
 .du-shell.du-dark .du-chip--info {
-  color: #93c5fd;
-  background: rgba(96, 165, 250, 0.14);
-  border-color: rgba(96, 165, 250, 0.26);
+  color: #33dede;
+  background: rgba(0, 200, 200, 0.14);
+  border-color: rgba(0, 200, 200, 0.28);
 }
 
 .du-shell.du-dark .du-chip--warning {
@@ -135,9 +159,9 @@
 }
 
 .du-shell.du-dark .du-banner--info {
-  color: #93c5fd;
-  background: rgba(96, 165, 250, 0.1);
-  border-color: rgba(96, 165, 250, 0.22);
+  color: #33dede;
+  background: rgba(0, 200, 200, 0.1);
+  border-color: rgba(0, 200, 200, 0.24);
 }
 
 .du-shell *,
@@ -153,27 +177,31 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-bottom: 14px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--du-border);
+  padding: 4px 0 16px;
 }
 
 .du-brand {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   min-width: 0;
 }
 
 .du-brand-icon {
-  width: 40px;
-  height: 40px;
-  border-radius: 13px;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
   display: grid;
   place-items: center;
   flex: none;
-  color: var(--du-accent);
-  background: var(--du-accent-soft);
+  color: #ffffff;
+  background: var(--du-icon-grad);
+  box-shadow: 0 8px 18px rgba(0, 200, 200, 0.28);
+}
+
+.du-shell.du-dark .du-brand-icon {
+  color: #ffffff;
+  box-shadow: none;
 }
 
 .du-brand-text {
@@ -182,15 +210,15 @@
 
 .du-brand-title {
   margin: 0;
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.25;
   letter-spacing: -0.01em;
 }
 
 .du-brand-sub {
-  margin-top: 2px;
-  font-size: 11.5px;
+  margin-top: 3px;
+  font-size: 12px;
   line-height: 1.4;
   color: var(--du-ink-3);
 }
@@ -208,10 +236,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  height: 38px;
+  padding: 0 16px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 999px;
   background: transparent;
   color: var(--du-ink);
   font-family: inherit;
@@ -238,8 +266,10 @@
 }
 
 .du-btn--line {
-  border-color: var(--du-border-strong);
+  border-color: var(--du-border);
   background: var(--du-card);
+  color: var(--du-ink);
+  box-shadow: var(--du-shadow-sm);
 }
 
 .du-btn--line:hover:not(:disabled) {
@@ -247,22 +277,24 @@
 }
 
 .du-btn--primary {
-  background: var(--du-accent);
+  background: linear-gradient(135deg, #33dede, #00c8c8);
   border-color: transparent;
-  color: var(--du-accent-ink);
-  box-shadow: 0 6px 16px rgba(47, 169, 124, 0.22);
+  color: #ffffff;
+  box-shadow: 0 10px 22px rgba(0, 200, 200, 0.3);
 }
 
 .du-btn--primary:hover:not(:disabled) {
-  filter: brightness(0.96);
+  filter: brightness(0.97);
 }
 
 .du-dark .du-btn--primary {
+  background: var(--du-accent);
+  color: var(--du-accent-ink);
   box-shadow: none;
 }
 
 .du-btn--icon {
-  width: 36px;
+  width: 38px;
   padding: 0;
 }
 
@@ -275,7 +307,7 @@
 }
 
 .du-btn-icon--settings {
-  --du-btn-icon: rgb(var(--v-theme-warning, 217, 119, 6));
+  --du-btn-icon: var(--du-accent);
 }
 
 .du-btn-icon--view {
@@ -283,19 +315,11 @@
 }
 
 .du-btn-icon--close {
-  --du-btn-icon: rgb(var(--v-theme-error, 220, 38, 38));
-}
-
-.du-shell.du-dark .du-btn-icon--settings {
-  --du-btn-icon: #fcd34d;
+  --du-btn-icon: var(--du-ink-2);
 }
 
 .du-shell.du-dark .du-btn-icon--view {
   --du-btn-icon: #93c5fd;
-}
-
-.du-shell.du-dark .du-btn-icon--close {
-  --du-btn-icon: #fca5a5;
 }
 
 .du-link {
@@ -314,10 +338,10 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   margin-bottom: 10px;
   border: 1px solid transparent;
-  border-radius: 12px;
+  border-radius: 14px;
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -341,9 +365,9 @@
 }
 
 .du-banner--info {
-  color: rgb(var(--v-theme-info, 29, 78, 216));
-  background: rgba(var(--v-theme-info, 37, 99, 235), 0.08);
-  border-color: rgba(var(--v-theme-info, 37, 99, 235), 0.18);
+  color: var(--du-info);
+  background: var(--du-info-soft);
+  border-color: var(--du-info-line);
 }
 
 /* 加载状态 */
@@ -386,8 +410,8 @@
 
 /* 状态概览 */
 .du-hero {
-  padding: 16px;
-  margin-bottom: 12px;
+  padding: 18px 20px 20px;
+  margin-bottom: 14px;
 }
 
 .du-hero-top {
@@ -396,13 +420,13 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-bottom: 15px;
+  margin-bottom: 16px;
 }
 
 .du-status {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   min-width: 0;
 }
 
@@ -412,7 +436,7 @@
   border-radius: 50%;
   flex: none;
   background: var(--du-tone, var(--du-ink-3));
-  box-shadow: 0 0 0 4px var(--du-tone-soft, var(--du-tile));
+  box-shadow: 0 0 0 6px var(--du-tone-soft, var(--du-tile));
 }
 
 /* 监控中：状态点呼吸扩散环，提示扫描任务存活 */
@@ -437,24 +461,24 @@
   }
 
   100% {
-    transform: scale(3.2);
+    transform: scale(3.4);
     opacity: 0;
   }
 }
 
 .du-dot--success {
-  --du-tone: rgb(var(--v-theme-success, 22, 163, 74));
-  --du-tone-soft: rgba(var(--v-theme-success, 22, 163, 74), 0.16);
+  --du-tone: #10b981;
+  --du-tone-soft: rgba(16, 185, 129, 0.16);
 }
 
 .du-dot--info {
-  --du-tone: rgb(var(--v-theme-info, 37, 99, 235));
-  --du-tone-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.16);
+  --du-tone: #0ea5e9;
+  --du-tone-soft: rgba(14, 165, 233, 0.16);
 }
 
 .du-dot--warning {
-  --du-tone: rgb(var(--v-theme-warning, 217, 119, 6));
-  --du-tone-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.16);
+  --du-tone: #f59e0b;
+  --du-tone-soft: rgba(245, 158, 11, 0.16);
 }
 
 .du-dot--neutral {
@@ -462,12 +486,23 @@
   --du-tone-soft: var(--du-tile);
 }
 
+/* 监控中：状态点与呼吸环统一使用主题色（覆盖 success 语义色） */
+.du-status-dot.du-status-dot--live {
+  --du-tone: var(--du-accent);
+  --du-tone-soft: var(--du-accent-soft);
+}
+
+.du-shell.du-dark .du-status-dot.du-status-dot--live {
+  --du-tone: var(--du-accent);
+  --du-tone-soft: var(--du-accent-soft);
+}
+
 .du-status-text {
   min-width: 0;
 }
 
 .du-status-title {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.3;
 }
@@ -483,7 +518,7 @@
 .du-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .du-metric {
@@ -491,79 +526,110 @@
   --du-tone-soft: var(--du-tile);
   --du-tone-bg: var(--du-tile);
   --du-tone-border: var(--du-border);
+  --du-tone-wave: rgba(15, 82, 74, 0.06);
+  --du-tone-grad: linear-gradient(135deg, #9ca3af, #6b7280);
+  position: relative;
+  overflow: hidden;
   min-width: 0;
-  padding: 12px;
-  border-radius: 14px;
+  padding: 13px 14px 14px;
+  border-radius: 16px;
   border: 1px solid var(--du-tone-border);
   background: var(--du-tone-bg);
 }
 
+.du-metric::after {
+  content: "";
+  position: absolute;
+  right: -34px;
+  bottom: -46px;
+  width: 132px;
+  height: 112px;
+  border-radius: 50%;
+  background: var(--du-tone-wave);
+  pointer-events: none;
+}
+
 .du-metric--success {
-  --du-tone: rgb(var(--v-theme-success, 22, 163, 74));
-  --du-tone-soft: rgba(var(--v-theme-success, 22, 163, 74), 0.13);
-  --du-tone-bg: rgba(var(--v-theme-success, 22, 163, 74), 0.07);
-  --du-tone-border: rgba(var(--v-theme-success, 22, 163, 74), 0.22);
+  --du-tone: #10b981;
+  --du-tone-soft: rgba(16, 185, 129, 0.16);
+  --du-tone-bg: linear-gradient(165deg, #f2fdf8 0%, #e2f8ee 100%);
+  --du-tone-border: rgba(16, 185, 129, 0.18);
+  --du-tone-wave: rgba(52, 211, 153, 0.22);
+  --du-tone-grad: linear-gradient(135deg, #5ee3a8, #12b981);
 }
 
 .du-metric--info {
-  --du-tone: rgb(var(--v-theme-info, 37, 99, 235));
-  --du-tone-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.13);
-  --du-tone-bg: rgba(var(--v-theme-info, 37, 99, 235), 0.06);
-  --du-tone-border: rgba(var(--v-theme-info, 37, 99, 235), 0.2);
+  --du-tone: #0ea5e9;
+  --du-tone-soft: rgba(14, 165, 233, 0.16);
+  --du-tone-bg: linear-gradient(165deg, #f2faff 0%, #e2f3fe 100%);
+  --du-tone-border: rgba(14, 165, 233, 0.18);
+  --du-tone-wave: rgba(56, 189, 248, 0.22);
+  --du-tone-grad: linear-gradient(135deg, #5cc8ff, #2f9df5);
 }
 
 .du-metric--warning {
-  --du-tone: rgb(var(--v-theme-warning, 217, 119, 6));
-  --du-tone-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.14);
-  --du-tone-bg: rgba(var(--v-theme-warning, 217, 119, 6), 0.08);
-  --du-tone-border: rgba(var(--v-theme-warning, 217, 119, 6), 0.24);
+  --du-tone: #f59e0b;
+  --du-tone-soft: rgba(245, 158, 11, 0.16);
+  --du-tone-bg: linear-gradient(165deg, #fffbf1 0%, #fef3dd 100%);
+  --du-tone-border: rgba(245, 158, 11, 0.2);
+  --du-tone-wave: rgba(251, 191, 36, 0.24);
+  --du-tone-grad: linear-gradient(135deg, #ffcf66, #f2a516);
 }
 
 .du-metric--error {
-  --du-tone: rgb(var(--v-theme-error, 220, 38, 38));
-  --du-tone-soft: rgba(var(--v-theme-error, 220, 38, 38), 0.12);
-  --du-tone-bg: rgba(var(--v-theme-error, 220, 38, 38), 0.06);
-  --du-tone-border: rgba(var(--v-theme-error, 220, 38, 38), 0.2);
+  --du-tone: #f87171;
+  --du-tone-soft: rgba(248, 113, 113, 0.16);
+  --du-tone-bg: linear-gradient(165deg, #fff5f5 0%, #ffe9e9 100%);
+  --du-tone-border: rgba(248, 113, 113, 0.2);
+  --du-tone-wave: rgba(248, 113, 113, 0.22);
+  --du-tone-grad: linear-gradient(135deg, #ff9a9a, #f26a6a);
 }
 
 .du-metric-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-width: 0;
+  position: relative;
+  z-index: 1;
 }
 
 .du-metric-icon {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
   flex: none;
-  color: var(--du-tone);
-  background: var(--du-tone-soft);
+  color: #ffffff;
+  background: var(--du-tone-grad);
+  box-shadow: 0 4px 10px rgba(15, 82, 74, 0.12);
 }
 
 .du-metric-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--du-ink-2);
   white-space: nowrap;
 }
 
 .du-metric-value {
+  position: relative;
+  z-index: 1;
   margin-top: 10px;
-  font-size: 24px;
+  font-size: 28px;
   font-weight: 700;
   line-height: 1.1;
   letter-spacing: -0.02em;
-  color: var(--du-tone);
+  color: var(--du-ink);
   font-variant-numeric: tabular-nums;
 }
 
 .du-metric-note {
-  margin-top: 3px;
-  font-size: 11px;
+  position: relative;
+  z-index: 1;
+  margin-top: 4px;
+  font-size: 11.5px;
   line-height: 1.4;
   color: var(--du-ink-3);
 }
@@ -573,14 +639,14 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
   border-left: 3px solid var(--du-accent);
 }
 
 .du-uploading--checking,
 .du-uploading--verifying {
-  border-left-color: rgb(var(--v-theme-warning, 217, 119, 6));
+  border-left-color: #f59e0b;
 }
 
 .du-shell.du-dark .du-uploading--checking,
@@ -638,7 +704,7 @@
 
 .du-progress {
   position: relative;
-  height: 5px;
+  height: 6px;
   margin-top: 8px;
   border-radius: 999px;
   background: var(--du-tile);
@@ -677,7 +743,7 @@
 }
 
 .du-progress--warning .du-progress-bar {
-  background: rgb(var(--v-theme-warning, 217, 119, 6));
+  background: #f59e0b;
 }
 
 /* 进度较短时隐藏扫光，避免窄胶囊里出现亮斑、看起来像圆点 */
@@ -717,7 +783,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: rgb(var(--v-theme-info, 37, 99, 235));
+  color: var(--du-accent-strong);
   font-weight: 700;
   white-space: nowrap;
 }
@@ -731,7 +797,7 @@
 }
 
 .du-shell.du-dark .du-uploading-speed {
-  color: #93c5fd;
+  color: #33dede;
 }
 
 @keyframes du-sweep {
@@ -755,35 +821,31 @@
 
 /* 标签页 */
 .du-tabs {
-  display: flex;
-  gap: 4px;
-  padding: 4px;
-  margin-bottom: 12px;
-  border-radius: 14px;
-  background: var(--du-tile);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 7px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--du-card);
   border: 1px solid var(--du-border);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.du-tabs::-webkit-scrollbar {
-  display: none;
+  box-shadow: var(--du-shadow);
 }
 
 .du-tab {
-  flex: 1 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 12px;
+  gap: 7px;
+  min-width: 0;
+  height: 42px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 11px;
+  border-radius: 12px;
   background: transparent;
   color: var(--du-ink-2);
   font-family: inherit;
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -793,18 +855,19 @@
     box-shadow 0.18s ease;
 }
 
+.du-tab:hover:not(.du-tab--active) {
+  background: var(--du-tile);
+}
+
 .du-tab--active {
-  background: var(--du-card);
-  color: var(--du-ink);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.07);
+  background: linear-gradient(135deg, rgba(0, 200, 200, 0.16), rgba(0, 200, 200, 0.08));
+  color: #009595;
+  box-shadow: inset 0 0 0 1.5px var(--du-accent-line);
 }
 
 .du-tab-icon {
   color: var(--du-tab-icon, currentColor);
-}
-
-.du-tab:not(.du-tab--active) .du-tab-icon {
-  opacity: 0.8;
+  flex: none;
 }
 
 .du-tab-icon--queue {
@@ -812,68 +875,69 @@
 }
 
 .du-tab-icon--history {
-  --du-tab-icon: rgb(var(--v-theme-info, 37, 99, 235));
+  --du-tab-icon: #7c9a96;
 }
 
 .du-tab-icon--failed {
-  --du-tab-icon: rgb(var(--v-theme-error, 220, 38, 38));
+  --du-tab-icon: #ef6b6b;
 }
 
 .du-tab-icon--config {
-  --du-tab-icon: rgb(var(--v-theme-warning, 217, 119, 6));
+  --du-tab-icon: #7c9a96;
 }
 
-.du-shell.du-dark .du-tab-icon--history {
-  --du-tab-icon: #93c5fd;
+.du-tab--active .du-tab-icon {
+  --du-tab-icon: var(--du-accent-strong);
 }
 
-.du-shell.du-dark .du-tab-icon--failed {
-  --du-tab-icon: #fca5a5;
+.du-shell.du-dark .du-tab--active {
+  background: rgba(0, 200, 200, 0.16);
+  color: #d9ffff;
+  box-shadow: inset 0 0 0 1.5px rgba(0, 200, 200, 0.45);
 }
 
-.du-shell.du-dark .du-tab-icon--config {
-  --du-tab-icon: #fcd34d;
+.du-shell.du-dark .du-tab:not(.du-tab--active) .du-tab-icon--history,
+.du-shell.du-dark .du-tab:not(.du-tab--active) .du-tab-icon--config {
+  --du-tab-icon: rgba(238, 247, 245, 0.55);
 }
 
-.du-dark .du-tab--active {
-  background: rgba(88, 221, 163, 0.16);
-  color: #f2fff8;
-  box-shadow: inset 0 0 0 1px rgba(88, 221, 163, 0.42);
+.du-shell.du-dark .du-tab--active .du-tab-icon {
+  --du-tab-icon: var(--du-accent);
 }
 
 .du-tab-count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 999px;
   background: var(--du-tab-count-soft, var(--du-tile));
   color: var(--du-tab-count, var(--du-ink-3));
-  font-size: 11px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .du-tab-count--queue {
-  --du-tab-count: var(--du-accent);
-  --du-tab-count-soft: var(--du-accent-soft);
+  --du-tab-count: var(--du-accent-strong);
+  --du-tab-count-soft: rgba(0, 200, 200, 0.16);
 }
 
 .du-tab-count--history {
-  --du-tab-count: rgb(var(--v-theme-info, 37, 99, 235));
-  --du-tab-count-soft: rgba(var(--v-theme-info, 37, 99, 235), 0.12);
+  --du-tab-count: #1d8fe0;
+  --du-tab-count-soft: rgba(56, 158, 240, 0.14);
 }
 
 .du-tab-count--failed {
-  --du-tab-count: rgb(var(--v-theme-error, 220, 38, 38));
-  --du-tab-count-soft: rgba(var(--v-theme-error, 220, 38, 38), 0.12);
+  --du-tab-count: #e05252;
+  --du-tab-count-soft: rgba(239, 107, 107, 0.14);
 }
 
 .du-tab-count--config {
-  --du-tab-count: rgb(var(--v-theme-warning, 217, 119, 6));
-  --du-tab-count-soft: rgba(var(--v-theme-warning, 217, 119, 6), 0.14);
+  --du-tab-count: #c47d0a;
+  --du-tab-count-soft: rgba(245, 158, 11, 0.14);
 }
 
 .du-shell.du-dark .du-tab-count--history {
@@ -898,9 +962,9 @@
 
 .du-item {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 18px;
   border-bottom: 1px solid var(--du-border);
 }
 
@@ -908,16 +972,72 @@
   border-bottom: 0;
 }
 
-.du-item-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+.du-item-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: var(--du-icon-grad);
+  box-shadow: var(--du-icon-shadow);
 }
 
-.du-item-title {
+.du-shell.du-dark .du-item-icon {
+  color: #ffffff;
+}
+
+.du-item-icon--history {
+  background: linear-gradient(135deg, #7dd3fc, #2f9df5);
+  box-shadow: 0 6px 14px rgba(56, 158, 240, 0.24);
+}
+
+.du-item-icon--failed,
+.du-item-icon--error {
+  background: linear-gradient(135deg, #ff9a9a, #f26a6a);
+  box-shadow: 0 6px 14px rgba(242, 106, 106, 0.24);
+}
+
+.du-item-icon--rapid {
+  background: linear-gradient(135deg, #22d3ee, #0891b2);
+  box-shadow: 0 6px 14px rgba(8, 145, 178, 0.24);
+}
+
+.du-item-icon--success {
+  background: var(--du-icon-grad);
+  box-shadow: var(--du-icon-shadow);
+}
+
+.du-item-icon--info {
+  background: linear-gradient(135deg, #7dd3fc, #2f9df5);
+  box-shadow: 0 6px 14px rgba(56, 158, 240, 0.24);
+}
+
+.du-item-icon--neutral {
+  background: linear-gradient(135deg, #b6c7c4, #8aa19c);
+  box-shadow: 0 6px 14px rgba(138, 161, 156, 0.22);
+}
+
+.du-item-body {
   min-width: 0;
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.du-item-body .du-chip {
+  margin-top: 2px;
+}
+
+.du-item-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-top: 2px;
 }
 
 .du-file-name {
@@ -928,11 +1048,14 @@
 }
 
 .du-file-parent {
-  margin-top: 1px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.45;
   color: var(--du-ink-3);
   overflow-wrap: anywhere;
+}
+
+.du-file-size-inline {
+  font-variant-numeric: tabular-nums;
 }
 
 .du-file-note {
@@ -982,7 +1105,7 @@
 }
 
 .du-history-elapsed--info {
-  color: rgb(var(--v-theme-info, 29, 78, 216));
+  color: var(--du-info);
 }
 
 .du-history-elapsed--error {
@@ -1002,7 +1125,7 @@
 }
 
 .du-shell.du-dark .du-history-elapsed--info {
-  color: #93c5fd;
+  color: #33dede;
 }
 
 .du-shell.du-dark .du-history-elapsed--error {
@@ -1015,8 +1138,8 @@
   align-items: center;
   gap: 4px;
   margin-right: 2px;
-  color: var(--du-eta-ink, var(--du-ink));
-  font-size: 11.5px;
+  color: var(--du-eta-ink, var(--du-accent-strong));
+  font-size: 12px;
   font-weight: 600;
   line-height: 1.45;
   letter-spacing: 0.01em;
@@ -1030,19 +1153,19 @@
 }
 
 .du-eta--info {
-  --du-eta-ink: rgb(var(--v-theme-info, 29, 78, 216));
+  --du-eta-ink: var(--du-accent-strong);
 }
 
 .du-eta--warning {
-  --du-eta-ink: rgb(var(--v-theme-warning, 180, 83, 9));
+  --du-eta-ink: #c47d0a;
 }
 
 .du-eta--success {
-  --du-eta-ink: rgb(var(--v-theme-success, 21, 128, 61));
+  --du-eta-ink: #0e9f83;
 }
 
 .du-shell.du-dark .du-eta--info {
-  --du-eta-ink: #93c5fd;
+  --du-eta-ink: #33dede;
 }
 
 .du-shell.du-dark .du-eta--warning {
@@ -1058,11 +1181,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 22px;
-  padding: 0 9px;
+  height: 24px;
+  padding: 0 11px;
   border-radius: 999px;
   border: 1px solid transparent;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -1082,9 +1205,9 @@
 }
 
 .du-chip--info {
-  color: rgb(var(--v-theme-info, 29, 78, 216));
-  background: rgba(var(--v-theme-info, 37, 99, 235), 0.11);
-  border-color: rgba(var(--v-theme-info, 37, 99, 235), 0.2);
+  color: var(--du-info);
+  background: var(--du-info-soft);
+  border-color: var(--du-info-line);
 }
 
 .du-chip--warning {
@@ -1114,7 +1237,7 @@
   text-align: center;
   padding: 38px 18px;
   border: 1px dashed var(--du-border-strong);
-  border-radius: 14px;
+  border-radius: var(--du-radius);
   background: var(--du-tile);
 }
 
@@ -1125,9 +1248,8 @@
   border-radius: 14px;
   display: grid;
   place-items: center;
-  color: var(--du-ink-3);
-  background: var(--du-card);
-  border: 1px solid var(--du-border);
+  color: var(--du-accent);
+  background: var(--du-accent-soft);
 }
 
 .du-empty-title {
@@ -1148,9 +1270,9 @@
 .du-advice {
   display: flex;
   gap: 10px;
-  padding: 12px 14px;
-  margin-top: 10px;
-  background: var(--du-tile);
+  padding: 14px 16px;
+  margin-top: 12px;
+  background: var(--du-card);
 }
 
 .du-advice-icon {
@@ -1160,8 +1282,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  color: rgb(var(--v-theme-info, 37, 99, 235));
-  background: rgba(var(--v-theme-info, 37, 99, 235), 0.12);
+  color: var(--du-accent-strong);
+  background: var(--du-accent-soft);
 }
 
 .du-advice-title {
@@ -1193,7 +1315,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
-  padding: 11px 14px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--du-border);
   font-size: 12.5px;
   line-height: 1.5;
