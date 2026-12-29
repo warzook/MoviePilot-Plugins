@@ -28,6 +28,7 @@ onMounted(() => {
       :plugin-id="props.pluginId"
       :source-plugin-id="props.sourcePluginId"
       :show-switch="props.show_switch"
+      :show-close="true"
       :nav-key="props.navKey"
       @switch="emit('switch')"
       @close="emit('close')"

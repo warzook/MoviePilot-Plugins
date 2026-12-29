@@ -10,6 +10,7 @@ const props = defineProps({
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
   show_switch: { type: Boolean, default: true },
+  show_close: { type: Boolean, default: false },
   navKey: { type: String, default: 'main' },
 })
 
@@ -502,6 +503,19 @@ onBeforeUnmount(() => {
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M21 12a9 9 0 1 1-2.6-6.4" />
             <path d="M21 3v6h-6" />
+          </svg>
+        </button>
+        <!-- Vue 模式弹窗由插件自己提供关闭按钮；App 原生壳使用自己的顶栏关闭 -->
+        <button
+          v-if="show_close && !host.isAppRuntime.value"
+          type="button"
+          class="wr-icon-btn wr-icon-btn--close"
+          title="关闭"
+          aria-label="关闭"
+          @click="emit('close')"
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M6 6l12 12M18 6L6 18" />
           </svg>
         </button>
       </div>
@@ -1033,6 +1047,10 @@ onBeforeUnmount(() => {
 }
 .wr-icon-btn:hover {
   color: var(--accent-strong);
+}
+.wr-icon-btn--close:hover {
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.45);
 }
 .wr-icon-btn.spin svg {
   animation: wr-spin 0.6s linear infinite;

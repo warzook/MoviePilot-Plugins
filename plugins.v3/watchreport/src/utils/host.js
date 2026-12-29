@@ -13,6 +13,18 @@ function safeInject(key) {
   }
 }
 
+function detectAppRuntime(native) {
+  if (native?.device) return true
+  if (typeof window === 'undefined') return false
+  try {
+    const protocol = window.location?.protocol || ''
+    const hostname = window.location?.hostname || ''
+    return protocol === 'mp-plugin:' || hostname === 'plugin-shell.moviepilot.local'
+  } catch {
+    return false
+  }
+}
+
 function detectThemeDark() {
   if (typeof document === 'undefined') return false
   try {
@@ -57,6 +69,7 @@ export function usePluginHost(props) {
   const toast = sdk?.ui?.toast ?? safeInject(TOAST_KEY)
 
   const pluginId = computed(() => props.pluginId || sdk?.context?.pluginId || DEFAULT_PLUGIN_ID)
+  const isAppRuntime = computed(() => detectAppRuntime(native))
   const isDark = ref(detectThemeDark())
 
   const cleanups = []
@@ -134,6 +147,7 @@ export function usePluginHost(props) {
     sdk,
     native,
     pluginId,
+    isAppRuntime,
     isDark,
     apiGet,
     apiPost,
