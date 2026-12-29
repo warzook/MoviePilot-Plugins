@@ -11,6 +11,7 @@ export default defineConfig({
       filename: 'assets/remoteEntry.js',
       exposes: {
         './Page': './src/Page.vue',
+        './AppPage': './src/AppPage.vue',
         './Config': './src/Config.vue',
       },
       dts: false,
