@@ -88,7 +88,7 @@
     "name": "观影报告",
     "description": "按日 / 周 / 月 / 年与用户维度，用图表展示 Emby / Jellyfin 观影统计：观影时长、播放次数、观看条目、活跃天数、时段热力与电影剧集榜单。",
     "labels": "观影,报告,统计,图表,Emby,Jellyfin",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
     "author": "warzook",
     "level": 1,
@@ -101,7 +101,8 @@
       "v0.1.4": "修复 Top 榜单海报显示为横版剧照：单集条目详情改为携带用户上下文解析 SeriesId，展示剧集竖版海报；海报尺寸调整为 2:3。",
       "v0.1.5": "关闭按钮不再按 App 运行时隐藏：报告页与设置页在 Web 弹窗和 App 原生壳中均显示关闭入口。",
       "v0.2.0": "新增黑名单媒体库配置：可按媒体库名称过滤播放记录（时长、次数、趋势、类型、热力、用户与榜单均排除），设置页支持从媒体服务器读取媒体库列表选择。",
-      "v0.2.1": "修复侧栏全页设置按钮不可用：侧栏页显示设置按钮，点击跳转到插件管理页并定位到本插件（App 原生壳走宿主导航桥接）。"
+      "v0.2.1": "修复侧栏全页设置按钮不可用：侧栏页显示设置按钮，点击跳转到插件管理页并定位到本插件（App 原生壳走宿主导航桥接）。",
+      "v0.2.2": "修复报告弹窗没有关闭按钮：ReportView 的 show_close / show_switch / settings_mode 改为驼峰 prop，与模板 kebab-case 传参正确匹配。"
     }
   }
 }

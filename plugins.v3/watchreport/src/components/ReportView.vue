@@ -9,9 +9,9 @@ const props = defineProps({
   nativeHost: { type: Object, default: null },
   pluginId: { type: String, default: '' },
   sourcePluginId: { type: String, default: '' },
-  show_switch: { type: Boolean, default: true },
-  show_close: { type: Boolean, default: false },
-  settings_mode: { type: String, default: 'switch' },
+  showSwitch: { type: Boolean, default: true },
+  showClose: { type: Boolean, default: false },
+  settingsMode: { type: String, default: 'switch' },
   navKey: { type: String, default: 'main' },
 })
 
@@ -20,11 +20,11 @@ const emit = defineEmits(['action', 'close', 'switch', 'layout'])
 const host = usePluginHost(props)
 
 const showSettings = computed(
-  () => props.show_switch || props.settings_mode === 'navigate' || host.surface.value === 'app',
+  () => props.showSwitch || props.settingsMode === 'navigate' || host.surface.value === 'app',
 )
 
 function openSettings() {
-  if ((props.settings_mode === 'navigate' || host.surface.value === 'app') && host.openSettings()) {
+  if ((props.settingsMode === 'navigate' || host.surface.value === 'app') && host.openSettings()) {
     return
   }
   emit('switch')
@@ -519,7 +519,7 @@ onBeforeUnmount(() => {
         </button>
         <!-- 弹窗场景由插件自己提供关闭入口：Web 弹窗与 App 原生壳的关闭事件都可用 -->
         <button
-          v-if="show_close"
+          v-if="showClose"
           type="button"
           class="wr-icon-btn wr-icon-btn--close"
           title="关闭"
