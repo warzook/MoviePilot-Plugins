@@ -181,7 +181,6 @@ onMounted(() => {
           <span>查看报告</span>
         </button>
         <button
-          v-if="!host.isAppRuntime.value"
           type="button"
           class="wr-btn wr-btn--line wr-btn--icon"
           aria-label="关闭"

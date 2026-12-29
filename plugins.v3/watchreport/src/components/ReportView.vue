@@ -505,9 +505,9 @@ onBeforeUnmount(() => {
             <path d="M21 3v6h-6" />
           </svg>
         </button>
-        <!-- Vue 模式弹窗由插件自己提供关闭按钮；App 原生壳使用自己的顶栏关闭 -->
+        <!-- 弹窗场景由插件自己提供关闭入口：Web 弹窗与 App 原生壳的关闭事件都可用 -->
         <button
-          v-if="show_close && !host.isAppRuntime.value"
+          v-if="show_close"
           type="button"
           class="wr-icon-btn wr-icon-btn--close"
           title="关闭"
