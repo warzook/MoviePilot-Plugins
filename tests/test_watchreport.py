@@ -68,6 +68,19 @@ class FakeClient:
         """返回固定图片字节。"""
         return True, b"\xff\xd8\xff", "image/jpeg"
 
+    def virtual_folders(self):
+        """返回媒体库清单。"""
+        return [
+            {"Name": "电影", "ItemId": "lib-movies", "Locations": ["/media/movies"]},
+            {"Name": "家庭录像", "ItemId": "lib-home", "Locations": ["/media/home"]},
+        ]
+
+    def ancestors(self, item_id: str, user_id: Optional[str] = None):
+        """home 前缀条目归属家庭录像库，其余归属电影库。"""
+        if item_id.startswith("home"):
+            return [{"Id": "lib-home", "Name": "家庭录像"}]
+        return [{"Id": "lib-movies", "Name": "电影"}]
+
 
 def _make_plugin(handler=None, **overrides):
     """构造不触达宿主运行时的插件实例。"""
@@ -85,7 +98,11 @@ def _make_plugin(handler=None, **overrides):
     plugin._week_start = 1
     plugin._cache_ttl = 300
     plugin._user_mapping = {}
+    plugin._black_libraries = []
     plugin._show_sidebar_nav = True
+    plugin._library_cache = {}
+    plugin._folders_cache = {}
+    plugin._library_lock = mod.threading.Lock()
     for key, value in overrides.items():
         setattr(plugin, key, value)
     if handler is not None:
@@ -208,6 +225,25 @@ def test_build_sql_without_userlist():
     rng = agg.resolve_range("day", "2026-12-29")
     sql = agg.build_summary_sql(rng.start, rng.end, None, False)
     assert "UserList" not in sql
+
+
+def test_build_sql_excludes_items():
+    """黑名单条目：各统计查询都拼接去重排序后的 ItemId NOT IN 条件。"""
+    rng = agg.resolve_range("month", "2026-12-01")
+    summary = agg.build_summary_sql(rng.start, rng.end, exclude_items=["b", "a", "a"])
+    assert "ItemId NOT IN ('a', 'b')" in summary
+    for sql in (
+        agg.build_trend_sql(rng, exclude_items=["x"]),
+        agg.build_heatmap_sql(rng, exclude_items=["x"]),
+        agg.build_types_sql(rng, exclude_items=["x"]),
+        agg.build_ranking_sql(rng, exclude_items=["x"]),
+        agg.build_users_sql(rng, exclude_items=["x"]),
+    ):
+        assert "ItemId NOT IN ('x')" in sql
+    items_sql = agg.build_items_sql(rng)
+    assert "SELECT DISTINCT ItemId AS item_id" in items_sql
+    # 未配置黑名单时 SQL 不出现 NOT IN 条目条件
+    assert "ItemId NOT IN" not in agg.build_trend_sql(rng)
 
 
 # ------------------------------------------------------------------ 返回体解析与聚合
@@ -351,6 +387,7 @@ def test_init_plugin_parses_config():
             "week_start": 7,
             "cache_ttl": 5,
             "user_mapping": "warzook => warzook\n# comment\nbob -> Bob\n=x",
+            "black_library": "家庭录像，音乐",
             "show_sidebar_nav": False,
         }
     )
@@ -361,6 +398,7 @@ def test_init_plugin_parses_config():
     assert plugin._cache_ttl == 30  # 低于下限时夹到 30
     assert plugin._user_mapping["warzook"] == "warzook"
     assert plugin._user_mapping["bob"] == "Bob"
+    assert plugin._black_libraries == ["家庭录像", "音乐"]
     assert plugin._show_sidebar_nav is False
 
 
@@ -566,6 +604,99 @@ def test_client_item_prefers_user_route(monkeypatch):
     detail = client.item("e1", user_id="u1")
     assert detail["SeriesId"] == "s1"
     assert calls[0] == "http://emby/emby/Users/u1/Items/e1"
+
+
+def test_blacklisted_item_ids_filters_by_library():
+    """黑名单解析：按条目祖先链命中媒体库，返回需要排除的条目 ID。"""
+    plugin = _make_plugin(
+        lambda sql: (
+            True,
+            {
+                "colums": ["item_id", "item_type"],
+                "results": [
+                    ["home-1", "Movie"],
+                    ["movie-1", "Movie"],
+                    ["home-2", "Episode"],
+                ],
+            },
+            "",
+        )
+    )
+    plugin._black_libraries = ["家庭录像"]
+    connection = mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    rng = agg.resolve_range("month", "2026-12-15")
+    ids = plugin._blacklisted_item_ids(plugin._client(connection), connection, rng, None)
+    assert ids == ["home-1", "home-2"]
+
+
+def test_library_name_path_fallback():
+    """祖先链未命中媒体库时，按媒体库目录前缀匹配条目路径。"""
+    plugin = _make_plugin()
+
+    class PathClient(FakeClient):
+        def ancestors(self, item_id: str, user_id: Optional[str] = None):
+            return []
+
+        def item(self, item_id: str, user_id: Optional[str] = None):
+            return {"Id": item_id, "Path": "/media/home/2026/录像.mkv"}
+
+    client = PathClient(lambda sql: (True, {"colums": [], "results": []}, ""))
+    folders = client.virtual_folders()
+    name = plugin._library_name(client, "Emby", "x1", "u1", folders)
+    assert name == "家庭录像"
+
+
+def test_overview_excludes_blacklisted_items():
+    """配置黑名单媒体库后，概览查询均带条目排除条件且不影响返回结构。"""
+    calls: List[str] = []
+
+    def handler(sql: str):
+        calls.append(sql)
+        if "SELECT DISTINCT ItemId" in sql:
+            return True, {
+                "colums": ["item_id", "item_type"],
+                "results": [["home-1", "Movie"], ["movie-1", "Movie"]],
+            }, ""
+        if "AS active_days" in sql:
+            return True, {
+                "colums": ["plays", "items", "active_days", "duration"],
+                "results": [[1, 1, 1, 60]],
+            }, ""
+        if "AS bucket" in sql:
+            return True, {
+                "colums": ["bucket", "plays", "duration"],
+                "results": [["2026-12-01", 1, 60]],
+            }, ""
+        if "AS w" in sql:
+            return True, {
+                "colums": ["w", "h", "plays", "duration"],
+                "results": [[1, 20, 1, 60]],
+            }, ""
+        if "AS item_type" in sql:
+            return True, {
+                "colums": ["item_type", "plays", "duration"],
+                "results": [["Movie", 1, 60]],
+            }, ""
+        if "AS user_id" in sql:
+            return True, {
+                "colums": ["user_id", "plays", "duration"],
+                "results": [["u1", 1, 60]],
+            }, ""
+        return True, {"colums": [], "results": []}, ""
+
+    plugin = _make_plugin(handler)
+    plugin._black_libraries = ["家庭录像"]
+    plugin._resolve_identity = staticmethod(lambda token: ("admin", True))
+    plugin._active_connection = lambda: mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    result = plugin.api_overview(FakeToken(), period="month", date="2026-12-15", user="")
+    assert result["data"]["ok"] is True
+    assert result["data"]["kpis"]["duration"]["value"] == 60
+    stats_sql = [sql for sql in calls if "SELECT DISTINCT ItemId" not in sql]
+    assert stats_sql and all("ItemId NOT IN ('home-1')" in sql for sql in stats_sql)
 
 
 def test_users_api_requires_admin():

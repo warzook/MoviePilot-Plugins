@@ -233,6 +233,68 @@ class PlaybackReportClient:
                         response.close()
         return None
 
+    def virtual_folders(self) -> List[Dict[str, Any]]:
+        """
+        读取媒体库清单（名称、库条目 ID 与磁盘目录）。
+
+        用于把播放记录条目反查到所属媒体库，以支持黑名单媒体库过滤。
+
+        :return: 媒体库字典列表；失败返回空列表
+        """
+        for prefix in self._prefixes():
+            response = None
+            try:
+                response = _request_utils(self._timeout).get_res(
+                    url=self._url(prefix, "/Library/VirtualFolders"),
+                    params={"api_key": self.connection.api_key},
+                )
+                if response is None or response.status_code not in (200, 204):
+                    continue
+                data = response.json() or []
+                if isinstance(data, list):
+                    return [item for item in data if isinstance(item, dict)]
+            except Exception as error:
+                logger.debug(f"读取媒体库清单失败：{error}")
+            finally:
+                if response is not None:
+                    response.close()
+        return []
+
+    def ancestors(
+        self, item_id: str, user_id: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """
+        读取条目的祖先链，用于定位其所属媒体库。
+
+        :param item_id: 媒体条目 ID
+        :param user_id: 可选用户 ID
+        :return: 祖先条目字典列表；失败返回空列表
+        """
+        if not _ID_PATTERN.match(str(item_id or "")):
+            return []
+        params: Dict[str, Any] = {"api_key": self.connection.api_key}
+        safe_user = str(user_id or "").strip()
+        if _ID_PATTERN.match(safe_user):
+            params["userId"] = safe_user
+        for prefix in self._prefixes():
+            response = None
+            try:
+                response = _request_utils(self._timeout).get_res(
+                    url=self._url(prefix, f"/Items/{item_id}/Ancestors"),
+                    params=params,
+                )
+                if response is None or response.status_code not in (200, 204):
+                    continue
+                data = response.json() or []
+                if isinstance(data, list):
+                    return [item for item in data if isinstance(item, dict)]
+            except Exception as error:
+                logger.debug(f"读取条目 {item_id} 祖先链失败：{error}")
+            finally:
+                if response is not None:
+                    response.close()
+        return []
+
     def poster(
         self, item_id: str, max_width: int = 300, max_height: int = 450
     ) -> Tuple[bool, Optional[bytes], str]:

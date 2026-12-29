@@ -23,6 +23,7 @@ const DEFAULTS = {
   week_start: 1,
   cache_ttl: 300,
   user_mapping: '',
+  black_library: '',
   show_sidebar_nav: true,
 }
 
@@ -45,6 +46,7 @@ const WEEK_DAYS = [
 
 const draft = reactive({ ...DEFAULTS, mediaservers: [] })
 const availableServers = ref([])
+const availableLibraries = ref([])
 const metaLoading = ref(false)
 const metaError = ref('')
 
@@ -69,6 +71,7 @@ function hydrate(config) {
   draft.week_start = weekStart >= 1 && weekStart <= 7 ? Math.trunc(weekStart) : 1
   draft.cache_ttl = merged.cache_ttl ?? DEFAULTS.cache_ttl
   draft.user_mapping = String(merged.user_mapping ?? '')
+  draft.black_library = String(merged.black_library ?? '')
   draft.show_sidebar_nav = merged.show_sidebar_nav !== false
 }
 
@@ -91,6 +94,24 @@ function toggleServer(name) {
   const index = draft.mediaservers.indexOf(name)
   if (index >= 0) draft.mediaservers.splice(index, 1)
   else draft.mediaservers.push(name)
+}
+
+const blackLibraries = computed(() => normalizeNames(draft.black_library))
+
+const libraryOptions = computed(() => {
+  const names = [...availableLibraries.value]
+  for (const name of blackLibraries.value) {
+    if (!names.includes(name)) names.push(name)
+  }
+  return names
+})
+
+function toggleLibrary(name) {
+  const list = [...blackLibraries.value]
+  const index = list.indexOf(name)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(name)
+  draft.black_library = list.join(', ')
 }
 
 const cacheTtlValue = computed(() => {
@@ -123,6 +144,7 @@ async function loadServers() {
   try {
     const meta = host.unwrap(await host.apiGet('meta'))
     availableServers.value = (meta?.servers || []).map(item => item.name).filter(Boolean)
+    availableLibraries.value = (meta?.libraries || []).map(item => String(item || '').trim()).filter(Boolean)
   } catch (error) {
     metaError.value = error?.message || '读取媒体服务器列表失败'
   } finally {
@@ -144,6 +166,7 @@ function handleSave() {
     week_start: draft.week_start,
     cache_ttl: ttl,
     user_mapping: String(draft.user_mapping || '').trim(),
+    black_library: blackLibraries.value.join(', '),
     show_sidebar_nav: Boolean(draft.show_sidebar_nav),
   }
   emit('save', complete)
@@ -307,6 +330,48 @@ onMounted(() => {
               :error-messages="cacheTtlError ? [cacheTtlError] : []"
             />
             <div class="wr-field-hint">范围 30~3600 秒，同一查询结果在缓存期内直接复用</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 黑名单媒体库 -->
+      <section class="wr-card">
+        <div class="wr-section-head">
+          <h2 class="wr-section-title">黑名单媒体库</h2>
+          <p class="wr-section-desc">这些媒体库中的播放记录不会计入观影报告与榜单</p>
+        </div>
+        <div class="wr-field">
+          <label class="wr-field-label" for="wr-black-library">媒体库名称</label>
+          <div v-if="libraryOptions.length" class="wr-server-list">
+            <button
+              v-for="name in libraryOptions"
+              :key="name"
+              type="button"
+              class="wr-server-chip"
+              :class="{ active: blackLibraries.includes(name) }"
+              :aria-pressed="blackLibraries.includes(name)"
+              @click="toggleLibrary(name)"
+            >
+              <span class="wr-server-dot" aria-hidden="true"></span>
+              <span>{{ name }}</span>
+            </button>
+          </div>
+          <VTextField
+            id="wr-black-library"
+            :model-value="draft.black_library"
+            placeholder="多个名称用英文逗号分隔，如：家庭录像, 音乐"
+            variant="outlined"
+            density="comfortable"
+            hide-details
+            spellcheck="false"
+            :color="ACCENT"
+            @update:model-value="value => (draft.black_library = String(value ?? ''))"
+          />
+          <div class="wr-field-hint">
+            <template v-if="blackLibraries.length">
+              已选择 {{ blackLibraries.length }} 个媒体库：{{ blackLibraries.join('、') }}；名称支持包含匹配。
+            </template>
+            <template v-else>留空表示不过滤；可直接点击上方媒体库，或手动填写名称（英文 / 中文逗号分隔）。</template>
           </div>
         </div>
       </section>

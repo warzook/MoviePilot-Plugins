@@ -212,8 +212,9 @@ def _where(
     end: datetime,
     user_id: Optional[str] = None,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
-    """拼装公共 WHERE 条件（半开区间 + 可选用户 + 排除隐藏用户）。"""
+    """拼装公共 WHERE 条件（半开区间 + 可选用户 + 排除隐藏用户与黑名单条目）。"""
     clauses = [
         f"DateCreated >= '{_sql_datetime(start)}'",
         f"DateCreated < '{_sql_datetime(end)}'",
@@ -222,6 +223,12 @@ def _where(
         clauses.append(f"UserId = '{sql_quote(user_id)}'")
     if exclude_users:
         clauses.append("UserId NOT IN (SELECT UserId FROM UserList)")
+    excluded = sorted(
+        {str(item).strip() for item in (exclude_items or []) if str(item or "").strip()}
+    )
+    if excluded:
+        quoted = ", ".join(f"'{sql_quote(item)}'" for item in excluded)
+        clauses.append(f"ItemId NOT IN ({quoted})")
     return " AND ".join(clauses)
 
 
@@ -230,6 +237,7 @@ def build_summary_sql(
     end: datetime,
     user_id: Optional[str] = None,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造汇总指标查询：播放次数、条目数、活跃天数与总时长。"""
     return (
@@ -238,7 +246,7 @@ def build_summary_sql(
         "COUNT(DISTINCT strftime('%Y-%m-%d', DateCreated)) AS active_days, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(start, end, user_id, exclude_users)}"
+        f"WHERE {_where(start, end, user_id, exclude_users, exclude_items)}"
     )
 
 
@@ -246,6 +254,7 @@ def build_trend_sql(
     rng: PeriodRange,
     user_id: Optional[str] = None,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造趋势查询：日按小时、周/月按天、年按月分桶。"""
     if rng.granularity == "hour":
@@ -259,7 +268,7 @@ def build_trend_sql(
         "COUNT(1) AS plays, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users)} "
+        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users, exclude_items)} "
         "GROUP BY bucket ORDER BY bucket"
     )
 
@@ -268,6 +277,7 @@ def build_heatmap_sql(
     rng: PeriodRange,
     user_id: Optional[str] = None,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造 7×24 时段热力查询（SQLite %w：0=周日）。"""
     return (
@@ -276,7 +286,7 @@ def build_heatmap_sql(
         "COUNT(1) AS plays, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users)} "
+        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users, exclude_items)} "
         "GROUP BY w, h"
     )
 
@@ -285,6 +295,7 @@ def build_types_sql(
     rng: PeriodRange,
     user_id: Optional[str] = None,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造媒体类型分布查询。"""
     return (
@@ -292,7 +303,7 @@ def build_types_sql(
         "COUNT(1) AS plays, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users)} "
+        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users, exclude_items)} "
         "GROUP BY ItemType"
     )
 
@@ -302,6 +313,7 @@ def build_ranking_sql(
     user_id: Optional[str] = None,
     exclude_users: bool = True,
     limit: int = 200,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造电影/剧集排行查询，取较宽候选集后再在内存中归并剧集。"""
     safe_limit = max(1, min(int(limit or 200), 500))
@@ -310,7 +322,7 @@ def build_ranking_sql(
         "COUNT(1) AS plays, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users)} "
+        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users, exclude_items)} "
         "AND ItemType IN ('Movie', 'Episode') "
         "GROUP BY ItemId, ItemType, ItemName "
         f"ORDER BY duration DESC LIMIT {safe_limit}"
@@ -320,6 +332,7 @@ def build_ranking_sql(
 def build_users_sql(
     rng: PeriodRange,
     exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
 ) -> str:
     """构造按用户汇总的查询。"""
     return (
@@ -327,8 +340,22 @@ def build_users_sql(
         "COUNT(1) AS plays, "
         "SUM(PlayDuration - PauseDuration) AS duration "
         "FROM PlaybackActivity "
-        f"WHERE {_where(rng.start, rng.end, None, exclude_users)} "
+        f"WHERE {_where(rng.start, rng.end, None, exclude_users, exclude_items)} "
         "GROUP BY UserId ORDER BY duration DESC"
+    )
+
+
+def build_items_sql(
+    rng: PeriodRange,
+    user_id: Optional[str] = None,
+    exclude_users: bool = True,
+    exclude_items: Optional[Iterable[str]] = None,
+) -> str:
+    """构造周期内出现过的条目清单，用于解析所属媒体库并应用黑名单。"""
+    return (
+        "SELECT DISTINCT ItemId AS item_id, ItemType AS item_type "
+        "FROM PlaybackActivity "
+        f"WHERE {_where(rng.start, rng.end, user_id, exclude_users, exclude_items)}"
     )
 
 

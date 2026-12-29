@@ -10,6 +10,8 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 
@@ -32,6 +34,7 @@ from .aggregate import (
     aggregate_types,
     aggregate_users,
     build_heatmap_sql,
+    build_items_sql,
     build_kpis,
     build_probe_sql,
     build_ranking_sql,
@@ -112,7 +115,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.1.5"
+    plugin_version = "0.2.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -125,6 +128,7 @@ class WatchReport(_PluginBase):
     _week_start: int = 1
     _cache_ttl: int = _DEFAULT_CACHE_TTL
     _user_mapping: Dict[str, str] = {}
+    _black_libraries: List[str] = []
     _show_sidebar_nav: bool = True
 
     def __init__(self) -> None:
@@ -135,6 +139,9 @@ class WatchReport(_PluginBase):
         self._users_cache: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
         self._probe_cache: Dict[str, Tuple[float, Tuple[bool, str]]] = {}
         self._series_cache: Dict[str, str] = {}
+        self._library_cache: Dict[str, Tuple[float, str]] = {}
+        self._folders_cache: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+        self._library_lock = threading.Lock()
         self._poster_cache: "OrderedDict[Tuple[str, str], Tuple[bytes, str]]" = OrderedDict()
         self._poster_lock = threading.Lock()
 
@@ -151,6 +158,7 @@ class WatchReport(_PluginBase):
         self._week_start = 1
         self._cache_ttl = _DEFAULT_CACHE_TTL
         self._user_mapping = {}
+        self._black_libraries = []
         self._show_sidebar_nav = True
         if not config:
             return
@@ -162,6 +170,7 @@ class WatchReport(_PluginBase):
             config.get("cache_ttl"), 30, 3600, _DEFAULT_CACHE_TTL
         )
         self._user_mapping = _parse_user_mapping(config.get("user_mapping"))
+        self._black_libraries = _parse_name_list(config.get("black_library"))
         self._show_sidebar_nav = bool(config.get("show_sidebar_nav", True))
 
     def get_state(self) -> bool:
@@ -188,6 +197,7 @@ class WatchReport(_PluginBase):
                 "week_start": 1,
                 "cache_ttl": _DEFAULT_CACHE_TTL,
                 "user_mapping": "",
+                "black_library": "",
                 "show_sidebar_nav": True,
             },
         )
@@ -289,6 +299,9 @@ class WatchReport(_PluginBase):
         self._users_cache.clear()
         self._probe_cache.clear()
         self._series_cache.clear()
+        with self._library_lock:
+            self._library_cache.clear()
+        self._folders_cache.clear()
         with self._poster_lock:
             self._poster_cache.clear()
 
@@ -326,6 +339,170 @@ class WatchReport(_PluginBase):
         users = client.list_users()
         self._users_cache[server_name] = (now + 600, users)
         return users
+
+    def _cached_libraries(
+        self, client: PlaybackReportClient, server_name: str
+    ) -> List[Dict[str, Any]]:
+        """带 10 分钟缓存地读取媒体库清单（含库名、ItemId 与目录）。"""
+        now = time.time()
+        cached = self._folders_cache.get(server_name)
+        if cached and cached[0] > now:
+            return cached[1]
+        folders = client.virtual_folders()
+        self._folders_cache[server_name] = (now + 600, folders)
+        return folders
+
+    def _cached_library_names(
+        self, client: PlaybackReportClient, server_name: str
+    ) -> List[str]:
+        """读取媒体库名称列表（供设置页选择黑名单媒体库）。"""
+        names: List[str] = []
+        for folder in self._cached_libraries(client, server_name):
+            name = str(folder.get("Name") or "").strip()
+            if name and name not in names:
+                names.append(name)
+        return names
+
+    def _library_name(
+        self,
+        client: PlaybackReportClient,
+        server_name: str,
+        item_id: str,
+        user_id: str,
+        folders: List[Dict[str, Any]],
+    ) -> str:
+        """
+        解析条目所属媒体库名称。
+
+        先按祖先链命中媒体库 ItemId，再按媒体库目录前缀匹配条目路径兜底。
+
+        :param client: Playback Report 客户端
+        :param server_name: 服务器名称（缓存键）
+        :param item_id: 媒体条目 ID
+        :param user_id: 用户上下文（用于条目详情兜底）
+        :param folders: 媒体库清单
+        :return: 媒体库名称，无法解析时返回空串
+        """
+        key = f"{server_name}:{item_id}"
+        now = time.time()
+        with self._library_lock:
+            cached = self._library_cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+        name = ""
+        if folders:
+            ancestor_ids = {item_id}
+            for ancestor in client.ancestors(item_id, user_id=user_id or None):
+                ancestor_id = str(ancestor.get("Id") or "").strip()
+                if ancestor_id:
+                    ancestor_ids.add(ancestor_id)
+            for folder in folders:
+                folder_id = str(folder.get("ItemId") or "").strip()
+                if folder_id and folder_id in ancestor_ids:
+                    name = str(folder.get("Name") or "").strip()
+                    break
+            if not name:
+                detail = client.item(item_id, user_id=user_id or None) or {}
+                path = str(detail.get("Path") or "")
+                if path:
+                    normalized = path.replace("\\", "/").casefold()
+                    matched_prefix = -1
+                    for folder in folders:
+                        for location in folder.get("Locations") or []:
+                            prefix = (
+                                str(location or "").replace("\\", "/").rstrip("/")
+                            )
+                            if not prefix:
+                                continue
+                            folded = prefix.casefold()
+                            if (
+                                normalized.startswith(f"{folded}/")
+                                and len(folded) > matched_prefix
+                            ):
+                                matched_prefix = len(folded)
+                                name = str(folder.get("Name") or "").strip()
+        with self._library_lock:
+            if len(self._library_cache) >= 4096:
+                self._library_cache.clear()
+            self._library_cache[key] = (now + 3600, name)
+        return name
+
+    def _blacklisted_item_ids(
+        self,
+        client: PlaybackReportClient,
+        connection: MediaConnection,
+        rng: PeriodRange,
+        user_id: Optional[str] = None,
+    ) -> List[str]:
+        """
+        计算指定周期内属于黑名单媒体库的条目 ID 列表。
+
+        黑名单为空时直接返回空列表，不产生额外请求；结果与单个条目的
+        媒体库归属均带缓存，刷新缓存时一并失效。
+
+        :param client: Playback Report 客户端
+        :param connection: 媒体服务器连接
+        :param rng: 统计周期
+        :param user_id: 可选用户 ID
+        :return: 需要从统计中排除的条目 ID 列表
+        """
+        tokens = [name.casefold() for name in self._black_libraries if name.strip()]
+        if not tokens:
+            return []
+        cache_key = (
+            "blacklist",
+            connection.name,
+            rng.start.isoformat(),
+            rng.end.isoformat(),
+            user_id or "all",
+        )
+        cached = self._cache_get(cache_key)
+        if cached is not None:
+            return list(cached)
+        ok, rows, _ = self._query(
+            client,
+            lambda exclude: build_items_sql(rng, user_id, exclude),
+            ["item_id", "item_type"],
+        )
+        if not ok or not rows:
+            self._cache_set(cache_key, [])
+            return []
+        folders = self._cached_libraries(client, connection.name)
+        if not folders:
+            self._cache_set(cache_key, [])
+            return []
+        detail_user = str(user_id or "").strip()
+        if not detail_user:
+            users = self._cached_users(client, connection.name)
+            detail_user = str(users[0].get("id") or "") if users else ""
+        item_ids: List[str] = []
+        for row in rows:
+            item_id = str(row.get("item_id") or "").strip()
+            if item_id and item_id not in item_ids:
+                item_ids.append(item_id)
+        if not item_ids:
+            self._cache_set(cache_key, [])
+            return []
+
+        def matches(item_id: str) -> bool:
+            library = self._library_name(
+                client, connection.name, item_id, detail_user, folders
+            )
+            if not library:
+                return False
+            folded = library.casefold()
+            return any(token in folded for token in tokens)
+
+        if len(item_ids) == 1:
+            excluded = [item_id for item_id in item_ids if matches(item_id)]
+        else:
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                flags = list(pool.map(matches, item_ids))
+            excluded = [
+                item_id for item_id, hit in zip(item_ids, flags) if hit
+            ]
+        self._cache_set(cache_key, excluded)
+        return excluded
 
     def _probe(
         self, client: PlaybackReportClient, connection: MediaConnection
@@ -443,6 +620,7 @@ class WatchReport(_PluginBase):
             "server": None,
             "servers": [],
             "users": [],
+            "libraries": [],
             "data_source": {"ok": False, "error": ""},
             "default_period": self._default_period,
             "week_start": self._week_start,
@@ -464,6 +642,7 @@ class WatchReport(_PluginBase):
         client = self._client(connection)
         probe_ok, probe_error = self._probe(client, connection)
         payload["data_source"] = {"ok": probe_ok, "error": probe_error}
+        payload["libraries"] = self._cached_library_names(client, connection.name)
         users = self._cached_users(client, connection.name)
         if is_admin:
             payload["users"] = users
@@ -542,9 +721,16 @@ class WatchReport(_PluginBase):
         is_admin: bool,
     ) -> Dict[str, Any]:
         """执行概览所需的全部查询并组装返回结构。"""
+        exclude_items = self._blacklisted_item_ids(client, connection, rng, user_id)
+        prev_rng = replace(rng, start=rng.prev_start, end=rng.prev_end)
+        prev_exclude_items = self._blacklisted_item_ids(
+            client, connection, prev_rng, user_id
+        )
         ok, summary_rows, error = self._query(
             client,
-            lambda exclude: build_summary_sql(rng.start, rng.end, user_id, exclude),
+            lambda exclude: build_summary_sql(
+                rng.start, rng.end, user_id, exclude, exclude_items
+            ),
             ["plays", "items", "active_days", "duration"],
         )
         if not ok:
@@ -553,7 +739,9 @@ class WatchReport(_PluginBase):
 
         prev_ok, prev_rows, _ = self._query(
             client,
-            lambda exclude: build_summary_sql(rng.prev_start, rng.prev_end, user_id, exclude),
+            lambda exclude: build_summary_sql(
+                rng.prev_start, rng.prev_end, user_id, exclude, prev_exclude_items
+            ),
             ["plays", "items", "active_days", "duration"],
         )
         previous = parse_summary(prev_rows) if prev_ok else {
@@ -565,21 +753,21 @@ class WatchReport(_PluginBase):
 
         trend_ok, trend_rows, _ = self._query(
             client,
-            lambda exclude: build_trend_sql(rng, user_id, exclude),
+            lambda exclude: build_trend_sql(rng, user_id, exclude, exclude_items),
             ["bucket", "plays", "duration"],
         )
         trend = aggregate_trend(trend_rows if trend_ok else [], rng)
 
         heat_ok, heat_rows, _ = self._query(
             client,
-            lambda exclude: build_heatmap_sql(rng, user_id, exclude),
+            lambda exclude: build_heatmap_sql(rng, user_id, exclude, exclude_items),
             ["w", "h", "plays", "duration"],
         )
         heatmap = aggregate_heatmap(heat_rows if heat_ok else [])
 
         types_ok, types_rows, _ = self._query(
             client,
-            lambda exclude: build_types_sql(rng, user_id, exclude),
+            lambda exclude: build_types_sql(rng, user_id, exclude, exclude_items),
             ["item_type", "plays", "duration"],
         )
         types = aggregate_types(types_rows if types_ok else [])
@@ -588,7 +776,7 @@ class WatchReport(_PluginBase):
         if is_admin and user_id is None:
             users_ok, user_rows, _ = self._query(
                 client,
-                lambda exclude: build_users_sql(rng, exclude),
+                lambda exclude: build_users_sql(rng, exclude, exclude_items),
                 ["user_id", "plays", "duration"],
             )
             if users_ok:
@@ -654,9 +842,12 @@ class WatchReport(_PluginBase):
         cached = self._cache_get(cache_key)
         if cached is not None:
             return _ok(dict(cached, cached=True))
+        exclude_items = self._blacklisted_item_ids(client, connection, rng, user_id)
         ok, rows, error = self._query(
             client,
-            lambda exclude: build_ranking_sql(rng, user_id, exclude),
+            lambda exclude: build_ranking_sql(
+                rng, user_id, exclude, exclude_items=exclude_items
+            ),
             ["item_id", "item_type", "item_name", "plays", "duration"],
         )
         if not ok:
@@ -700,9 +891,10 @@ class WatchReport(_PluginBase):
         cached = self._cache_get(cache_key)
         if cached is not None:
             return _ok(dict(cached, cached=True))
+        exclude_items = self._blacklisted_item_ids(client, connection, rng, None)
         ok, rows, error = self._query(
             client,
-            lambda exclude: build_users_sql(rng, exclude),
+            lambda exclude: build_users_sql(rng, exclude, exclude_items),
             ["user_id", "plays", "duration"],
         )
         if not ok:
