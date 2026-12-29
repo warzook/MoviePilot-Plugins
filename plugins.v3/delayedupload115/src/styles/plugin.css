@@ -318,11 +318,7 @@
   --du-btn-icon: var(--du-ink-2);
 }
 
-/* 关闭按钮：方形圆角图标按钮，高亮时图标与描边变红（参考观影报告） */
-.du-btn--close {
-  border-radius: 12px;
-}
-
+/* 关闭按钮：高亮时图标与描边变红（参考观影报告，圆角与其余按钮保持一致） */
 .du-btn--close:hover:not(:disabled),
 .du-btn--close:focus-visible {
   background: var(--du-card);
