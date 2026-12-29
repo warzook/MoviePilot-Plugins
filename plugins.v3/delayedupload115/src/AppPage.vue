@@ -19,7 +19,10 @@ const host = usePluginHost(props)
     class="du-app-page"
     :class="{ 'du-app-page--native': host.isAppRuntime.value }"
   >
-    <div class="du-app-inner">
+    <div
+      class="du-app-panel"
+      :class="{ 'du-app-panel--dark': host.isDark.value }"
+    >
       <Page
         :api="api"
         :host-sdk="hostSdk"
@@ -35,18 +38,34 @@ const host = usePluginHost(props)
 
 <style scoped>
 .du-app-page {
+  box-sizing: border-box;
   width: 100%;
   min-height: 100%;
-  background: rgb(var(--v-theme-background, 242, 242, 247));
+  padding: 12px;
 }
 
-.du-app-page--native {
+.du-app-panel {
+  width: 100%;
+  max-width: 66rem;
+  margin: 0 auto;
+  border-radius: 16px;
+  background: #f4f6f8;
+}
+
+.du-app-panel--dark {
+  background: #0b1217;
+}
+
+.du-app-page--native .du-app-panel {
   background: transparent;
 }
 
-.du-app-inner {
-  width: 100%;
-  max-width: 64rem;
-  margin: 0 auto;
+@media (max-width: 560px) {
+  .du-app-page {
+    padding: 6px;
+  }
+  .du-app-panel {
+    border-radius: 12px;
+  }
 }
 </style>
