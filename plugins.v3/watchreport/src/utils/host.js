@@ -69,6 +69,7 @@ export function usePluginHost(props) {
   const toast = sdk?.ui?.toast ?? safeInject(TOAST_KEY)
 
   const pluginId = computed(() => props.pluginId || sdk?.context?.pluginId || DEFAULT_PLUGIN_ID)
+  const surface = computed(() => String(sdk?.context?.surface || ''))
   const isAppRuntime = computed(() => detectAppRuntime(native))
   const isDark = ref(detectThemeDark())
 
@@ -129,6 +130,35 @@ export function usePluginHost(props) {
     return request('post', path, data, options)
   }
 
+  /**
+   * 打开当前插件的设置入口。
+   *
+   * 侧栏全页（surface=app）没有「切换到设置页」的宿主事件，改为跳转到插件管理页并定位到本插件；
+   * App 原生壳走宿主 navigation 桥接，Web 端回退到 hash 路由。
+   */
+  function openSettings() {
+    const target = { path: '/plugins', query: { id: pluginId.value } }
+    const navigation = sdk?.navigation
+    if (typeof navigation?.push === 'function') {
+      try {
+        const result = navigation.push(target)
+        if (result && typeof result.catch === 'function') result.catch(() => {})
+        return true
+      } catch {
+        // 继续走路由回退
+      }
+    }
+    if (typeof window !== 'undefined') {
+      try {
+        window.location.hash = `#/plugins?id=${encodeURIComponent(pluginId.value)}`
+        return true
+      } catch {
+        // ignore
+      }
+    }
+    return false
+  }
+
   function notify(type, message) {
     if (!message) return
     try {
@@ -147,8 +177,10 @@ export function usePluginHost(props) {
     sdk,
     native,
     pluginId,
+    surface,
     isAppRuntime,
     isDark,
+    openSettings,
     apiGet,
     apiPost,
     notify,
