@@ -82,5 +82,18 @@
       "v0.5.58": "通知明细的所有状态分组（重试中、结果不确定、秒传成功、上传成功、上传失败）均默认折叠，不再因条目较少而展开，展开后仍可查看全部文件。",
       "v0.5.59": "队列列表中到期等待下一轮扫描的文件，状态标签由「已到期」改为「等待上传」。"
     }
+  },
+  "WatchReport": {
+    "name": "观影报告",
+    "description": "按日 / 周 / 月 / 年与用户维度，用图表展示 Emby / Jellyfin 观影统计：观影时长、播放次数、观看条目、活跃天数、时段热力与电影剧集榜单。",
+    "labels": "观影,报告,统计,图表,Emby,Jellyfin",
+    "version": "0.1.0",
+    "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
+    "author": "warzook",
+    "level": 1,
+    "system_version": ">=3.3.6,<4",
+    "history": {
+      "v0.1.0": "首个版本：基于 Emby / Jellyfin Playback Report 自定义 SQL 接口，按日/周/月/年与用户维度展示观影时长、播放次数、观看条目、活跃天数、趋势、类型分布、7×24 时段热力与电影/剧集榜单，支持用户映射与普通用户仅查看本人数据。"
+    }
   }
 }
