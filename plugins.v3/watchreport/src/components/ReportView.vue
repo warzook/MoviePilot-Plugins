@@ -423,7 +423,8 @@ onBeforeUnmount(() => {
   <div class="wr-shell" :class="{ 'wr-dark': host.isDark.value }">
     <div v-if="loading && overview" class="wr-progress" aria-hidden="true"></div>
 
-    <header class="wr-hero">
+    <!-- 不用 <header>：App 原生壳会把页面 header 里的按钮全部投影成系统顶栏动作 -->
+    <div class="wr-hero">
       <div class="wr-hero-title">
         <h1>观影报告</h1>
         <p v-if="meta?.server">
@@ -478,6 +479,19 @@ onBeforeUnmount(() => {
           </select>
         </div>
         <button
+          v-if="show_switch"
+          type="button"
+          class="wr-icon-btn"
+          title="设置"
+          aria-label="设置"
+          @click="emit('switch')"
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.08a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.08a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z" />
+          </svg>
+        </button>
+        <button
           type="button"
           class="wr-icon-btn"
           :class="{ spin: refreshing }"
@@ -491,7 +505,7 @@ onBeforeUnmount(() => {
           </svg>
         </button>
       </div>
-    </header>
+    </div>
 
     <div v-if="meta && !meta.enabled" class="wr-notice wr-notice--warn">
       <b>插件未启用</b>

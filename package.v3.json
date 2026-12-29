@@ -87,13 +87,14 @@
     "name": "观影报告",
     "description": "按日 / 周 / 月 / 年与用户维度，用图表展示 Emby / Jellyfin 观影统计：观影时长、播放次数、观看条目、活跃天数、时段热力与电影剧集榜单。",
     "labels": "观影,报告,统计,图表,Emby,Jellyfin",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
     "author": "warzook",
     "level": 1,
     "system_version": ">=3.3.6,<4",
     "history": {
-      "v0.1.0": "首个版本：基于 Emby / Jellyfin Playback Report 自定义 SQL 接口，按日/周/月/年与用户维度展示观影时长、播放次数、观看条目、活跃天数、趋势、类型分布、7×24 时段热力与电影/剧集榜单，支持用户映射与普通用户仅查看本人数据。"
+      "v0.1.0": "首个版本：基于 Emby / Jellyfin Playback Report 自定义 SQL 接口，按日/周/月/年与用户维度展示观影时长、播放次数、观看条目、活跃天数、趋势、类型分布、7×24 时段热力与电影/剧集榜单，支持用户映射与普通用户仅查看本人数据。",
+      "v0.1.1": "适配 MoviePilot App 原生壳（plugin-shell）：跟随原生外观识别明暗主题；报告页头部不再被投影为系统顶栏按钮；详情页新增设置入口，全页入口在 App 中隐藏设置按钮。"
     }
   }
 }

@@ -16,6 +16,10 @@ function safeInject(key) {
 function detectThemeDark() {
   if (typeof document === 'undefined') return false
   try {
+    // MoviePilot App 原生壳（plugin-shell）在 <html> 上标记当前外观
+    const shellTheme = document.documentElement.getAttribute('data-mp-shell-theme')
+    if (shellTheme === 'dark') return true
+    if (shellTheme === 'light') return false
     const scheme = document.documentElement.getAttribute('data-glass-color-scheme')
     if (scheme === 'dark') return true
     if (scheme === 'light') return false
@@ -69,7 +73,7 @@ export function usePluginHost(props) {
       const observer = new MutationObserver(syncTheme)
       observer.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ['class', 'data-theme', 'data-glass-color-scheme'],
+        attributeFilter: ['class', 'data-theme', 'data-glass-color-scheme', 'data-mp-shell-theme'],
       })
       cleanups.push(() => observer.disconnect())
     }
