@@ -165,7 +165,7 @@ onMounted(() => {
         <button
           v-if="!host.isAppRuntime.value"
           type="button"
-          class="du-btn du-btn--line du-btn--icon"
+          class="du-btn du-btn--line du-btn--icon du-btn--close"
           aria-label="关闭"
           title="关闭"
           @click="emit('close')"

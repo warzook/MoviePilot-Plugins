@@ -318,6 +318,23 @@
   --du-btn-icon: var(--du-ink-2);
 }
 
+/* 关闭按钮：方形圆角图标按钮，高亮时图标与描边变红（参考观影报告） */
+.du-btn--close {
+  border-radius: 12px;
+}
+
+.du-btn--close:hover:not(:disabled),
+.du-btn--close:focus-visible {
+  background: var(--du-card);
+  color: #e5484d;
+  border-color: rgba(229, 72, 77, 0.45);
+}
+
+.du-btn--close:hover:not(:disabled) .du-btn-icon,
+.du-btn--close:focus-visible .du-btn-icon {
+  --du-btn-icon: #e5484d;
+}
+
 .du-shell.du-dark .du-btn-icon--view {
   --du-btn-icon: #93c5fd;
 }
