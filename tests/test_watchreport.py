@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -37,6 +38,7 @@ def _load_plugin_module():
 
 mod = _load_plugin_module()
 agg = mod  # 聚合函数在插件入口中已导入
+notify = sys.modules["watchreport_test_pkg.notify"]
 
 
 class FakeClient:
@@ -720,3 +722,331 @@ def test_poster_proxy_returns_image():
     assert response.media_type == "image/jpeg"
     assert response.headers["cache-control"] == "private, max-age=86400"
     assert "secret-key" not in str(response.headers)
+
+
+# ------------------------------------------------------------------ 推送消息
+
+
+class FakeMPUser:
+    """最小 MoviePilot 用户对象。"""
+
+    def __init__(self, name: str, *, is_active: bool = True, is_superuser: bool = False):
+        self.name = name
+        self.is_active = is_active
+        self.is_superuser = is_superuser
+
+
+def _fake_user_oper(users):
+    """构造返回预设用户的 UserOper 替身。"""
+
+    class _Oper:
+        def list(self):
+            return list(users)
+
+    return _Oper()
+
+
+def _push_handler(sql: str):
+    """按 SQL 特征返回个人 / 全站统计结果。"""
+    personal = "UserId = '" in sql
+    if "AS active_days" in sql:
+        row = [4, 3, 2, 600] if personal else [10, 8, 5, 3600]
+        return True, {
+            "colums": ["plays", "items", "active_days", "duration"],
+            "results": [row],
+        }, ""
+    if "AS bucket" in sql:
+        return True, {
+            "colums": ["bucket", "plays", "duration"],
+            "results": [["2026-12-22", 4, 600]],
+        }, ""
+    if "AS w" in sql:
+        return True, {
+            "colums": ["w", "h", "plays", "duration"],
+            "results": [[5, 21, 4, 600]],
+        }, ""
+    if "AS item_type" in sql:
+        return True, {
+            "colums": ["item_type", "plays", "duration"],
+            "results": [["Movie", 2, 400], ["Episode", 2, 200]],
+        }, ""
+    if "AS item_name" in sql:
+        return True, {
+            "colums": ["item_id", "item_type", "item_name", "plays", "duration"],
+            "results": [
+                ["m1", "Movie", "沙丘2", 2, 400],
+                ["e1", "Episode", "繁花 - S01E01", 2, 200],
+            ],
+        }, ""
+    return True, {"colums": [], "results": []}, ""
+
+
+def test_push_cron_expressions():
+    """推送 cron：日报每天、周报按周起始日、月报 1 日、年报 1 月 1 日。"""
+    assert mod.build_push_cron("day", 9) == "0 9 * * *"
+    assert mod.build_push_cron("week", 8, week_start=1) == "0 8 * * 1"
+    assert mod.build_push_cron("week", 8, week_start=7) == "0 8 * * 0"
+    assert mod.build_push_cron("month", 9) == "0 9 1 * *"
+    assert mod.build_push_cron("year", 9) == "0 9 1 1 *"
+    assert mod.build_push_cron("week", 99) == "0 23 * * 1"
+
+
+def test_push_title_lead_and_formats():
+    """推送标题、导语与时长/环比格式。"""
+    week = mod.resolve_range("week", "2026-12-23", week_start=1)
+    assert notify.push_title("week", week) == "🎬 观影周报 · 12.21 – 12.27"
+    day = mod.resolve_range("day", "2026-12-29")
+    assert notify.push_title("day", day) == "🎬 观影日报 · 12.29"
+    month = mod.resolve_range("month", "2026-11-15")
+    assert notify.push_title("month", month) == "🎬 观影月报 · 2026 年 11 月"
+    year = mod.resolve_range("year", "2026-06-01")
+    assert notify.push_title("year", year) == "🎬 年度观影报告 · 2026"
+
+    assert notify.format_duration_short(3600 * 12 + 34 * 60) == "12h 34m"
+    assert notify.format_duration_short(3600) == "1h"
+    assert notify.format_duration_short(45 * 60) == "45m"
+    assert notify.format_duration_cn(3600 * 12 + 34 * 60) == "12 小时 34 分"
+    assert notify.format_duration_cn(0) == "0 分钟"
+    assert notify.format_delta(1180, 1000) == "+18%"
+    assert notify.format_delta(800, 1000) == "-20%"
+    assert notify.format_delta(1000, 1000) == "持平"
+    assert notify.format_delta(100, 0) == ""
+
+    assert (
+        notify.build_lead("week", "张三", 45240, 33600)
+        == "张三 · 这周看了 12 小时 34 分，比上周多看了 3 小时 14 分。"
+    )
+    assert (
+        notify.build_lead("week", "张三", 33600, 45240)
+        == "张三 · 这周看了 9 小时 20 分，比上周少看了 3 小时 14 分。"
+    )
+    assert notify.build_lead("month", "张三", 3600, 0) == "张三 · 这个月看了 1 小时。"
+    assert notify.build_lead("week", "张三", 0, 0) == "张三 · 这周还没有观影记录。"
+
+
+def test_build_push_message_blocks_and_plain_text():
+    """推送消息：分节、KPI、榜单、偏好与纯文本回退。"""
+    rng = mod.resolve_range("week", "2026-12-23", week_start=1)
+    kpis = {
+        "duration": {"value": 45240, "prev": 33600},
+        "plays": {"value": 38, "prev": 30},
+        "items": {"value": 21, "prev": 18},
+        "active_days": {"value": 6, "total_days": 7},
+        "avg_per_day": {"value": 6462, "prev": 4800},
+    }
+    types = [{"name": "电影", "duration": 600}, {"name": "剧集", "duration": 400}]
+    heatmap = {
+        "duration": [[0] * 24 for _ in range(7)],
+        "count": [[0] * 24 for _ in range(7)],
+    }
+    heatmap["duration"][4][21] = 900  # 周五 21 点
+    trend = {
+        "labels": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+        "duration": [100, 200, 0, 0, 0, 500, 0],
+        "count": [1] * 7,
+    }
+    ranking = {
+        "movies": [{"title": "沙丘2", "duration": 9960, "plays": 2}],
+        "tvs": [{"title": "繁花", "duration": 19200, "plays": 8}],
+    }
+    content, text = mod.build_push_message(
+        "week",
+        rng,
+        "张三",
+        kpis,
+        types,
+        heatmap,
+        trend,
+        ranking,
+        link="https://mp.example.com/#/plugins",
+    )
+    assert content.title == "🎬 观影周报 · 12.21 – 12.27"
+    blocks = [(block.title, block.text) for block in content.blocks]
+    assert blocks[0] == (None, "张三 · 这周看了 12 小时 34 分，比上周多看了 3 小时 14 分。")
+    assert ("📊 本周概览", None) in blocks
+    assert ("⏱ 观影时长", "12h 34m · 较上周 +35%") in blocks
+    assert ("▶ 播放次数", "38 次 · 日均 5.4 次") in blocks
+    assert ("🎞 观看条目", "21 部") in blocks
+    assert ("📅 活跃天数", "6 / 7 天") in blocks
+    assert ("🎬 电影 Top 1", None) in blocks
+    assert ("1. 沙丘2", "2h 46m · 2 次") in blocks
+    assert ("📺 剧集 Top 1", None) in blocks
+    assert ("1. 繁花", "5h 20m · 8 次") in blocks
+    assert ("✨ 观影偏好", None) in blocks
+    assert ("类型分布", "电影 60% · 剧集 40%") in blocks
+    assert ("黄金时段", "周五 21:00–22:00") in blocks
+    assert ("最投入的一天", "周六 · 8m") in blocks
+
+    assert "🎬 观影周报 · 12.21 – 12.27" in text
+    assert "【本周概览】" in text
+    assert "⏱ 观影时长：12h 34m · 较上周 +35%" in text
+    assert "【电影 Top 1】" in text
+    assert "1. 沙丘2 — 2h 46m · 2 次" in text
+    assert "查看完整报告：https://mp.example.com/#/plugins" in text
+
+    from app.schemas.notification import NotificationTextFormat
+
+    rendered = content.render(NotificationTextFormat.RICH_MARKDOWN)
+    assert "## 🎬 观影周报" in rendered
+    assert "### 📊 本周概览" in rendered
+    assert "### 🎬 电影 Top 1" in rendered
+    assert "沙丘2" in rendered
+
+
+def test_build_push_message_day_omits_activity_and_empty_sections():
+    """日报只保留 3 项 KPI；无榜单与偏好时不输出对应分节。"""
+    rng = mod.resolve_range("day", "2026-12-29")
+    kpis = {
+        "duration": {"value": 7200, "prev": 3600},
+        "plays": {"value": 3, "prev": 2},
+        "items": {"value": 2, "prev": 1},
+        "active_days": {"value": 1, "total_days": 1},
+        "avg_per_day": {"value": 7200, "prev": 3600},
+    }
+    content, text = mod.build_push_message(
+        "day",
+        rng,
+        "张三",
+        kpis,
+        [],
+        {"duration": [], "count": []},
+        {"labels": [], "duration": []},
+        {"movies": [], "tvs": []},
+        link="",
+    )
+    blocks = [(block.title, block.text) for block in content.blocks]
+    titles = [block.title for block in content.blocks]
+    assert "📅 活跃天数" not in titles
+    assert "🎬 电影 Top 1" not in titles
+    assert "✨ 观影偏好" not in titles
+    assert ("▶ 播放次数", "3 次") in blocks
+    assert "查看完整报告" not in text
+
+
+def test_push_config_and_service():
+    """推送配置解析与定时服务注册。"""
+    plugin = _make_plugin()
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "push_enabled": True,
+            "push_periods": "year,week,week,bad",
+            "push_hour": 30,
+        }
+    )
+    assert plugin._push_enabled is True
+    assert plugin._push_periods == ["week", "year"]
+    assert plugin._push_hour == 23
+    services = plugin.get_service()
+    assert [item["id"] for item in services] == [
+        "WatchReportPush_week",
+        "WatchReportPush_year",
+    ]
+    week_trigger = str(services[0]["trigger"])
+    assert "hour='23'" in week_trigger and "day_of_week='1'" in week_trigger
+    assert services[0]["func_kwargs"] == {"period": "week"}
+    year_trigger = str(services[1]["trigger"])
+    assert "month='1'" in year_trigger and "day='1'" in year_trigger
+
+    plugin.init_plugin(
+        {"enabled": True, "push_enabled": False, "push_periods": ["week"]}
+    )
+    assert plugin.get_service() == []
+    plugin.init_plugin(
+        {"enabled": False, "push_enabled": True, "push_periods": ["week"]}
+    )
+    assert plugin.get_service() == []
+
+
+def test_push_period_report_sends_user_and_admin_summary(monkeypatch):
+    """定时推送：逐用户匹配发送个人报告，管理员未匹配时收到全站汇总。"""
+    plugin = _make_plugin(_push_handler)
+    plugin._push_enabled = True
+    plugin._push_periods = ["week"]
+    plugin._today = lambda: date(2026, 12, 29)
+    plugin._report_link = lambda: "https://mp.example.com/#/plugins"
+    plugin._active_connection = lambda: mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    fake_users = [
+        FakeMPUser("warzook"),
+        FakeMPUser("Alice"),
+        FakeMPUser("admin", is_superuser=True),
+        FakeMPUser("disabled", is_active=False),
+    ]
+    monkeypatch.setattr(mod, "UserOper", lambda: _fake_user_oper(fake_users))
+    sent: List[Dict[str, Any]] = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._push_period_report("week")
+
+    by_user = {item["username"]: item for item in sent}
+    assert set(by_user) == {"warzook", "Alice", "admin"}
+    assert by_user["warzook"]["title"].startswith("🎬 观影周报")
+    assert by_user["warzook"]["rich_content"].title == by_user["warzook"]["title"]
+    assert "【本周概览】" in by_user["warzook"]["text"]
+    assert "查看完整报告" in by_user["warzook"]["text"]
+    assert by_user["warzook"]["link"] == "https://mp.example.com/#/plugins"
+    # 个人数据 600 秒
+    assert "10m" in by_user["warzook"]["rich_content"].blocks[2].text
+    # 管理员未匹配媒体服务器用户，收到全站汇总
+    admin_content = by_user["admin"]["rich_content"]
+    assert "全部用户" in admin_content.blocks[0].text
+    assert "1h" in admin_content.blocks[2].text
+    assert "disabled" not in by_user
+
+
+def test_push_period_report_skips_without_data_or_disabled(monkeypatch):
+    """定时推送：无数据、未选周期或关闭开关时不发送。"""
+    plugin = _make_plugin(lambda sql: (True, {"colums": [], "results": []}, ""))
+    plugin._push_enabled = True
+    plugin._push_periods = ["week"]
+    plugin._today = lambda: date(2026, 12, 29)
+    plugin._report_link = lambda: ""
+    plugin._active_connection = lambda: mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    monkeypatch.setattr(
+        mod, "UserOper", lambda: _fake_user_oper([FakeMPUser("warzook")])
+    )
+    sent: List[Dict[str, Any]] = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._push_period_report("week")
+    assert sent == []
+
+    plugin._push_period_report("day")
+    assert sent == []
+
+    plugin._push_enabled = False
+    plugin._push_period_report("week")
+    assert sent == []
+
+
+def test_api_push_test_permissions_and_result(monkeypatch):
+    """测试推送：仅管理员可用，立即发送当前周期报告。"""
+    plugin = _make_plugin(_push_handler)
+    plugin._push_enabled = True
+    plugin._push_periods = ["week"]
+    plugin._today = lambda: date(2026, 12, 29)
+    plugin._report_link = lambda: "https://mp.example.com/#/plugins"
+    plugin._active_connection = lambda: mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    monkeypatch.setattr(mod, "UserOper", lambda: _fake_user_oper([]))
+    sent: List[Dict[str, Any]] = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+
+    plugin._resolve_identity = staticmethod(lambda token: ("Alice", False))
+    with pytest.raises(HTTPException) as exc:
+        plugin.api_push_test(FakeToken(), payload={"period": "week"})
+    assert exc.value.status_code == 403
+
+    plugin._resolve_identity = staticmethod(lambda token: ("admin", True))
+    result = plugin.api_push_test(FakeToken(), payload={"period": "week"})
+    data = result["data"]
+    assert data["sent"] is True
+    assert data["period"] == "week"
+    assert data["viewer"] == "全部用户"
+    assert len(sent) == 1 and sent[0]["username"] == "admin"
+    assert sent[0]["rich_content"].title.startswith("🎬 观影周报")

@@ -25,6 +25,9 @@ const DEFAULTS = {
   user_mapping: '',
   black_library: '',
   show_sidebar_nav: true,
+  push_enabled: false,
+  push_periods: ['week'],
+  push_hour: 9,
 }
 
 const PERIODS = [
@@ -33,6 +36,18 @@ const PERIODS = [
   { title: '月', value: 'month' },
   { title: '年', value: 'year' },
 ]
+
+const PUSH_PERIODS = [
+  { title: '日报', value: 'day' },
+  { title: '周报', value: 'week' },
+  { title: '月报', value: 'month' },
+  { title: '年报', value: 'year' },
+]
+
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, hour) => ({
+  title: `${String(hour).padStart(2, '0')}:00`,
+  value: hour,
+}))
 
 const WEEK_DAYS = [
   { title: '周一', value: 1 },
@@ -44,11 +59,12 @@ const WEEK_DAYS = [
   { title: '周日', value: 7 },
 ]
 
-const draft = reactive({ ...DEFAULTS, mediaservers: [] })
+const draft = reactive({ ...DEFAULTS, mediaservers: [], push_periods: ['week'] })
 const availableServers = ref([])
 const availableLibraries = ref([])
 const metaLoading = ref(false)
 const metaError = ref('')
+const testing = ref(false)
 
 function normalizeNames(value) {
   const raw = Array.isArray(value) ? value : String(value || '').split(/[,，]/)
@@ -58,6 +74,12 @@ function normalizeNames(value) {
     if (name && !names.includes(name)) names.push(name)
   }
   return names
+}
+
+function normalizePeriods(value) {
+  const raw = Array.isArray(value) ? value : String(value || '').split(/[,，]/)
+  const selected = raw.map(item => String(item || '').trim().toLowerCase())
+  return ['day', 'week', 'month', 'year'].filter(item => selected.includes(item))
 }
 
 function hydrate(config) {
@@ -73,6 +95,10 @@ function hydrate(config) {
   draft.user_mapping = String(merged.user_mapping ?? '')
   draft.black_library = String(merged.black_library ?? '')
   draft.show_sidebar_nav = merged.show_sidebar_nav !== false
+  draft.push_enabled = Boolean(merged.push_enabled)
+  draft.push_periods = normalizePeriods(merged.push_periods)
+  const pushHour = Number(merged.push_hour)
+  draft.push_hour = Number.isFinite(pushHour) && pushHour >= 0 && pushHour <= 23 ? Math.trunc(pushHour) : 9
 }
 
 hydrate(props.initialConfig)
@@ -112,6 +138,36 @@ function toggleLibrary(name) {
   if (index >= 0) list.splice(index, 1)
   else list.push(name)
   draft.black_library = list.join(', ')
+}
+
+function togglePushPeriod(period) {
+  const list = [...draft.push_periods]
+  const index = list.indexOf(period)
+  if (index >= 0) list.splice(index, 1)
+  else list.push(period)
+  draft.push_periods = ['day', 'week', 'month', 'year'].filter(item => list.includes(item))
+}
+
+const weekDayName = computed(() => {
+  return WEEK_DAYS.find(item => item.value === draft.week_start)?.title || '周一'
+})
+
+async function sendTestPush() {
+  if (testing.value) return
+  testing.value = true
+  try {
+    const period = draft.push_periods[0] || 'week'
+    const result = host.unwrap(await host.apiPost('push/test', { period }))
+    if (result?.sent) {
+      host.notify('success', `测试推送已发送（${result.viewer} · ${result.range}）`)
+    } else {
+      host.notify('warning', result?.error || '测试推送未发送')
+    }
+  } catch (error) {
+    host.notify('warning', error?.message || '测试推送失败')
+  } finally {
+    testing.value = false
+  }
 }
 
 const cacheTtlValue = computed(() => {
@@ -157,6 +213,10 @@ function handleSave() {
     host.notify('warning', '请先修正缓存时长的填写')
     return
   }
+  if (draft.push_enabled && !draft.push_periods.length) {
+    host.notify('warning', '启用推送时请至少选择一个推送周期')
+    return
+  }
   const ttl = Math.min(3600, Math.max(30, cacheTtlValue.value))
   const complete = {
     ...(props.initialConfig || {}),
@@ -168,6 +228,9 @@ function handleSave() {
     user_mapping: String(draft.user_mapping || '').trim(),
     black_library: blackLibraries.value.join(', '),
     show_sidebar_nav: Boolean(draft.show_sidebar_nav),
+    push_enabled: Boolean(draft.push_enabled),
+    push_periods: [...draft.push_periods],
+    push_hour: Number.isFinite(Number(draft.push_hour)) ? Math.trunc(Number(draft.push_hour)) : 9,
   }
   emit('save', complete)
 }
@@ -402,6 +465,73 @@ onMounted(() => {
         </div>
       </section>
 
+      <!-- 报告推送 -->
+      <section class="wr-card">
+        <div class="wr-section-head">
+          <h2 class="wr-section-title">报告推送</h2>
+          <p class="wr-section-desc">定时把观影总结以富文本消息推送到 MoviePilot 通知渠道</p>
+        </div>
+        <div class="wr-options">
+          <div class="wr-option">
+            <div class="wr-option-text">
+              <div class="wr-option-label">启用定时推送</div>
+              <div class="wr-option-hint">按所选周期推送刚结束的上一周期报告；普通用户仅收到自己的数据</div>
+            </div>
+            <VSwitch v-model="draft.push_enabled" :color="ACCENT" hide-details density="compact" />
+          </div>
+        </div>
+        <div class="wr-form-grid">
+          <div class="wr-field">
+            <label class="wr-field-label">推送周期</label>
+            <div class="wr-server-list">
+              <button
+                v-for="item in PUSH_PERIODS"
+                :key="item.value"
+                type="button"
+                class="wr-server-chip"
+                :class="{ active: draft.push_periods.includes(item.value) }"
+                :aria-pressed="draft.push_periods.includes(item.value)"
+                @click="togglePushPeriod(item.value)"
+              >
+                <span class="wr-server-dot" aria-hidden="true"></span>
+                <span>{{ item.title }}</span>
+              </button>
+            </div>
+            <div class="wr-field-hint">
+              可多选；日报每天、周报每{{ weekDayName }}、月报每月 1 日、年报每年 1 月 1 日推送
+            </div>
+          </div>
+          <div class="wr-field">
+            <label class="wr-field-label" for="wr-push-hour">推送时间</label>
+            <VSelect
+              id="wr-push-hour"
+              v-model="draft.push_hour"
+              :items="HOUR_OPTIONS"
+              item-title="title"
+              item-value="value"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+              :color="ACCENT"
+            />
+            <div class="wr-field-hint">按服务器时区在整点推送，通过系统通知渠道发送</div>
+          </div>
+        </div>
+        <div class="wr-push-actions">
+          <button
+            type="button"
+            class="wr-btn wr-btn--line"
+            :disabled="testing"
+            @click="sendTestPush"
+          >
+            <span>{{ testing ? '发送中…' : '发送测试推送' }}</span>
+          </button>
+          <span class="wr-field-hint">
+            立即向当前管理员发送一条所选周期的报告（取第一个已选周期，未选时按周报）
+          </span>
+        </div>
+      </section>
+
       <div class="wr-note-card">
         工作方式：插件通过 MoviePilot 系统设置中已配置的 Emby / Jellyfin 服务器，调用 Playback Report 插件的自定义 SQL
         接口统计播放记录（时长、次数、条目、活跃天数、时段热力与排行）。请先在媒体服务器安装 Playback Report 插件；
@@ -555,6 +685,18 @@ onMounted(() => {
 }
 .wr-btn--primary:hover {
   filter: brightness(1.05);
+}
+.wr-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.wr-push-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
 }
 .wr-btn:focus-visible {
   outline: 2px solid var(--wr-accent);

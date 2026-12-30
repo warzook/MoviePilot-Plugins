@@ -12,16 +12,18 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 import pytz
-from fastapi import Depends, HTTPException, Query
+from apscheduler.triggers.cron import CronTrigger
+from fastapi import Body, Depends, HTTPException, Query
 from fastapi.responses import Response as FastAPIResponse
 
 from app.db.oper.user import UserOper
 from app.plugins import _PluginBase
 from app.schemas.token import TokenPayload
+from app.schemas.types import MessageType
 from app.sdk.config import settings
 from app.sdk.logging import logger
 from app.sdk.security import verify_token
@@ -49,9 +51,18 @@ from .aggregate import (
     resolve_range,
 )
 from .client import MediaConnection, PlaybackReportClient, discover_connections
+from .notify import (
+    DEFAULT_TOP_LIMIT,
+    PERIOD_NAMES,
+    build_push_cron,
+    build_push_message,
+    normalize_periods,
+    normalize_push_hour,
+)
 
 _DEFAULT_CACHE_TTL = 300
 _DEFAULT_LIMIT = 5
+_DEFAULT_PUSH_HOUR = 9
 _MAX_POSTER_CACHE = 120
 
 
@@ -115,7 +126,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.2.5"
+    plugin_version = "0.3.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -130,6 +141,9 @@ class WatchReport(_PluginBase):
     _user_mapping: Dict[str, str] = {}
     _black_libraries: List[str] = []
     _show_sidebar_nav: bool = True
+    _push_enabled: bool = False
+    _push_periods: List[str] = []
+    _push_hour: int = _DEFAULT_PUSH_HOUR
 
     def __init__(self) -> None:
         """初始化缓存与线程安全锁。"""
@@ -160,6 +174,9 @@ class WatchReport(_PluginBase):
         self._user_mapping = {}
         self._black_libraries = []
         self._show_sidebar_nav = True
+        self._push_enabled = False
+        self._push_periods = []
+        self._push_hour = _DEFAULT_PUSH_HOUR
         if not config:
             return
         self._enabled = bool(config.get("enabled"))
@@ -172,6 +189,11 @@ class WatchReport(_PluginBase):
         self._user_mapping = _parse_user_mapping(config.get("user_mapping"))
         self._black_libraries = _parse_name_list(config.get("black_library"))
         self._show_sidebar_nav = bool(config.get("show_sidebar_nav", True))
+        self._push_enabled = bool(config.get("push_enabled"))
+        self._push_periods = normalize_periods(config.get("push_periods"))
+        self._push_hour = normalize_push_hour(
+            config.get("push_hour"), _DEFAULT_PUSH_HOUR
+        )
 
     def get_state(self) -> bool:
         """返回插件是否启用。"""
@@ -199,6 +221,9 @@ class WatchReport(_PluginBase):
                 "user_mapping": "",
                 "black_library": "",
                 "show_sidebar_nav": True,
+                "push_enabled": False,
+                "push_periods": ["week"],
+                "push_hour": _DEFAULT_PUSH_HOUR,
             },
         )
 
@@ -220,6 +245,29 @@ class WatchReport(_PluginBase):
                 "order": 40,
             }
         ]
+
+    def get_service(self) -> List[Dict[str, Any]]:
+        """注册观影报告定时推送服务（日报 / 周报 / 月报 / 年报）。"""
+        if not self._enabled or not self._push_enabled or not self._push_periods:
+            return []
+        services: List[Dict[str, Any]] = []
+        for period in self._push_periods:
+            cron = build_push_cron(period, self._push_hour, self._week_start)
+            try:
+                trigger = CronTrigger.from_crontab(cron)
+            except Exception as exc:
+                logger.warn(f"观影报告{PERIOD_NAMES[period]}推送任务创建失败：{exc}")
+                continue
+            services.append(
+                {
+                    "id": f"WatchReportPush_{period}",
+                    "name": f"观影报告{PERIOD_NAMES[period]}推送",
+                    "trigger": trigger,
+                    "func": self._push_period_report,
+                    "func_kwargs": {"period": period},
+                }
+            )
+        return services
 
     def get_api(self) -> List[Dict[str, Any]]:
         """注册观影报告前端使用的插件 API。"""
@@ -265,6 +313,13 @@ class WatchReport(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "清除缓存并刷新",
+            },
+            {
+                "path": "/push/test",
+                "endpoint": self.api_push_test,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "发送一条测试推送消息",
             },
         ]
 
@@ -842,6 +897,29 @@ class WatchReport(_PluginBase):
         cached = self._cache_get(cache_key)
         if cached is not None:
             return _ok(dict(cached, cached=True))
+        ranked, error = self._build_ranking(
+            client, connection, rng, user_id, limit
+        )
+        if ranked is None:
+            return _ok({"ok": False, "error": error, "movies": [], "tvs": []})
+        data = {
+            "ok": True,
+            "movies": ranked["movies"],
+            "tvs": ranked["tvs"],
+            "cached": False,
+        }
+        self._cache_set(cache_key, data)
+        return _ok(data)
+
+    def _build_ranking(
+        self,
+        client: PlaybackReportClient,
+        connection: MediaConnection,
+        rng: PeriodRange,
+        user_id: Optional[str],
+        limit: int = _DEFAULT_LIMIT,
+    ) -> Tuple[Optional[Dict[str, List[Dict[str, Any]]]], str]:
+        """查询并归并电影 / 剧集榜单，供报告 API 与推送消息复用。"""
         exclude_items = self._blacklisted_item_ids(client, connection, rng, user_id)
         ok, rows, error = self._query(
             client,
@@ -851,7 +929,7 @@ class WatchReport(_PluginBase):
             ["item_id", "item_type", "item_name", "plays", "duration"],
         )
         if not ok:
-            return _ok({"ok": False, "error": error, "movies": [], "tvs": []})
+            return None, error
         ranked = aggregate_ranking(rows, limit)
         for item in ranked["tvs"]:
             item["poster_item_id"] = self._poster_item_id(
@@ -859,14 +937,7 @@ class WatchReport(_PluginBase):
             )
         for item in ranked["movies"]:
             item["poster_item_id"] = item["item_id"]
-        data = {
-            "ok": True,
-            "movies": ranked["movies"],
-            "tvs": ranked["tvs"],
-            "cached": False,
-        }
-        self._cache_set(cache_key, data)
-        return _ok(data)
+        return ranked, ""
 
     def api_users(
         self,
@@ -956,3 +1027,214 @@ class WatchReport(_PluginBase):
         self._resolve_identity(token)
         self._clear_cache()
         return _ok({"refreshed": True})
+
+    # ------------------------------------------------------------------ 推送消息
+
+    def _report_link(self) -> str:
+        """返回报告详情页链接，供推送消息与纯文本回退共用。"""
+        try:
+            link = settings.MP_DOMAIN(
+                f"#/plugins?tab=installed&id={self.__class__.__name__}"
+            )
+        except Exception:
+            return ""
+        return str(link or "")
+
+    @staticmethod
+    def _safe_int(value: Any) -> int:
+        """把聚合值转换为非负整数。"""
+        try:
+            number = int(float(value))
+        except (TypeError, ValueError):
+            return 0
+        return max(number, 0)
+
+    def _match_server_user(
+        self, username: str, users: List[Dict[str, str]]
+    ) -> Optional[Tuple[str, str]]:
+        """把 MoviePilot 用户名（经用户映射）匹配到媒体服务器用户。"""
+        mapped = (
+            self._user_mapping.get(username)
+            or self._user_mapping.get(username.lower())
+            or username
+        )
+        for item in users:
+            user_id = str(item.get("id") or "").strip()
+            name = str(item.get("name") or "").strip()
+            if user_id and (name == mapped or name.lower() == mapped.lower()):
+                return user_id, name
+        return None
+
+    def _active_mp_users(self) -> List[Any]:
+        """读取启用中的 MoviePilot 用户列表。"""
+        try:
+            users = UserOper().list()
+        except Exception as exc:
+            logger.warn(f"观影报告推送读取用户失败：{exc}")
+            return []
+        return [user for user in users if getattr(user, "is_active", True)]
+
+    def _send_push_for(
+        self,
+        period: str,
+        rng: PeriodRange,
+        client: PlaybackReportClient,
+        connection: MediaConnection,
+        user_id: Optional[str],
+        viewer_name: str,
+        username: str,
+        link: str,
+    ) -> bool:
+        """为单个收件人生成并发送一条观影报告推送；无观看数据时跳过。"""
+        overview = self._build_overview(
+            client, connection, rng, user_id, viewer_name, False
+        )
+        if not overview.get("ok"):
+            logger.warn(
+                f"观影报告推送跳过（{username}）：{overview.get('error') or '统计失败'}"
+            )
+            return False
+        kpis = overview.get("kpis") or {}
+        duration = self._safe_int((kpis.get("duration") or {}).get("value"))
+        plays = self._safe_int((kpis.get("plays") or {}).get("value"))
+        if duration <= 0 and plays <= 0:
+            return False
+        ranking, _ = self._build_ranking(
+            client, connection, rng, user_id, DEFAULT_TOP_LIMIT
+        )
+        content, text = build_push_message(
+            period,
+            rng,
+            viewer_name,
+            kpis,
+            overview.get("types") or [],
+            overview.get("heatmap") or {},
+            overview.get("trend") or {},
+            ranking or {"movies": [], "tvs": []},
+            link=link,
+            top_limit=DEFAULT_TOP_LIMIT,
+        )
+        self.post_message(
+            mtype=MessageType.Plugin,
+            title=content.title,
+            text=text,
+            rich_content=content,
+            link=link,
+            username=username,
+        )
+        return True
+
+    def _push_period_report(self, period: str) -> None:
+        """
+        定时推送指定周期的观影报告（推送刚结束的上一周期）。
+
+        按 MoviePilot 启用用户逐个匹配媒体服务器用户并发送个人报告；
+        管理员未匹配到媒体服务器用户时，额外发送一条全站汇总。
+        """
+        period = normalize_period(period)
+        if (
+            not self._enabled
+            or not self._push_enabled
+            or period not in self._push_periods
+        ):
+            return
+        connection = self._active_connection()
+        if connection is None:
+            logger.warn("观影报告推送跳过：未配置 Emby / Jellyfin 媒体服务器")
+            return
+        client = self._client(connection)
+        probe_ok, probe_error = self._probe(client, connection)
+        if not probe_ok:
+            logger.warn(f"观影报告推送跳过：Playback Report 不可用（{probe_error}）")
+            return
+        users = self._cached_users(client, connection.name)
+        if not users:
+            logger.warn("观影报告推送跳过：媒体服务器没有可用用户")
+            return
+        anchor = (self._today() - timedelta(days=1)).isoformat()
+        rng = resolve_range(period, anchor, week_start=self._week_start)
+        link = self._report_link()
+        sent = 0
+        admin_unlinked: Optional[str] = None
+        for mp_user in self._active_mp_users():
+            username = str(getattr(mp_user, "name", "") or "").strip()
+            if not username:
+                continue
+            matched = self._match_server_user(username, users)
+            if matched is None:
+                if getattr(mp_user, "is_superuser", False):
+                    admin_unlinked = username
+                continue
+            user_id, viewer_name = matched
+            if self._send_push_for(
+                period, rng, client, connection, user_id, viewer_name, username, link
+            ):
+                sent += 1
+        if admin_unlinked:
+            if self._send_push_for(
+                period,
+                rng,
+                client,
+                connection,
+                None,
+                "全部用户",
+                admin_unlinked,
+                link,
+            ):
+                sent += 1
+        logger.info(
+            f"观影报告{PERIOD_NAMES.get(period, period)}推送完成："
+            f"{rng.label}，成功 {sent} 条"
+        )
+
+    def api_push_test(
+        self,
+        token: Annotated[TokenPayload, Depends(verify_token)],
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        """管理员立即发送一条当前周期的测试推送。"""
+        username, is_admin = self._resolve_identity(token)
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="仅管理员可发送测试推送")
+        body = payload if isinstance(payload, dict) else {}
+        requested = str(body.get("period") or "").strip()
+        fallback = self._push_periods[0] if self._push_periods else "week"
+        period = normalize_period(requested, fallback)
+        connection = self._active_connection()
+        if connection is None:
+            return _ok({"sent": False, "error": "未配置 Emby / Jellyfin 媒体服务器"})
+        client = self._client(connection)
+        probe_ok, probe_error = self._probe(client, connection)
+        if not probe_ok:
+            return _ok(
+                {"sent": False, "error": f"Playback Report 不可用：{probe_error}"}
+            )
+        users = self._cached_users(client, connection.name)
+        matched = self._match_server_user(username, users)
+        if matched:
+            user_id, viewer_name = matched
+        else:
+            user_id, viewer_name = None, "全部用户"
+        rng = resolve_range(
+            period, self._today().isoformat(), week_start=self._week_start
+        )
+        sent = self._send_push_for(
+            period,
+            rng,
+            client,
+            connection,
+            user_id,
+            viewer_name,
+            username,
+            self._report_link(),
+        )
+        if not sent:
+            return _ok({"sent": False, "error": "当前周期没有可推送的观影数据"})
+        return _ok(
+            {
+                "sent": True,
+                "period": period,
+                "viewer": viewer_name,
+                "range": rng.label,
+            }
+        )
