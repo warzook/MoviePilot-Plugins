@@ -865,15 +865,16 @@ onBeforeUnmount(() => {
   padding: 22px 22px 40px;
   -webkit-font-smoothing: antialiased;
 }
+/* 暗色：透明玻璃风格，根背景透明透出宿主玻璃背景，卡片用低透明度白色叠加 */
 .wr-shell.wr-dark {
-  --bg: #0b1217;
-  --surface: #111b22;
-  --surface-2: #16232c;
-  --text: #eaf2f6;
-  --text-2: #9fb0bc;
-  --text-3: #6f8291;
-  --border: #22323d;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 12px 28px -14px rgba(0, 0, 0, 0.6);
+  --bg: transparent;
+  --surface: rgba(255, 255, 255, 0.06);
+  --surface-2: rgba(255, 255, 255, 0.09);
+  --text: #eef7f5;
+  --text-2: rgba(238, 247, 245, 0.74);
+  --text-3: rgba(238, 247, 245, 0.48);
+  --border: rgba(255, 255, 255, 0.1);
+  --shadow: none;
   --accent-soft: rgba(0, 200, 200, 0.16);
 }
 .wr-shell *,
