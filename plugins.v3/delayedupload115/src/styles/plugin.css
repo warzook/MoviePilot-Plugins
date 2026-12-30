@@ -42,6 +42,18 @@
   padding-top: max(14px, var(--mp-safe-top, 0px));
 }
 
+/* 侧栏全页模式：铺满宿主内容区，不再按弹窗限宽，左右留白随视口放宽 */
+.du-shell--sidebar {
+  width: 100%;
+  min-height: 100%;
+  padding: 22px clamp(18px, 2.6vw, 40px)
+    calc(32px + max(env(safe-area-inset-bottom, 0px), var(--mp-safe-bottom, 0px)));
+}
+
+.du-shell--sidebar.du-app {
+  padding-top: max(22px, var(--mp-safe-top, 0px));
+}
+
 .du-shell.du-dark {
   --du-accent: #00c8c8;
   --du-accent-strong: #00a8a8;

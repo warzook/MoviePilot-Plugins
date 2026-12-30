@@ -31,24 +31,24 @@ const host = usePluginHost(props)
         :source-plugin-id="sourcePluginId"
         :nav-key="navKey"
         :show_switch="false"
+        layout="sidebar"
       />
     </div>
   </div>
 </template>
 
 <style scoped>
+/* 侧栏全页：铺满宿主内容区，不设最大宽度，间距交给 Page 的 sidebar 布局处理 */
 .du-app-page {
   box-sizing: border-box;
   width: 100%;
   min-height: 100%;
-  padding: 12px;
+  padding: 0;
 }
 
 .du-app-panel {
   width: 100%;
-  max-width: 66rem;
-  margin: 0 auto;
-  border-radius: 20px;
+  min-height: 100%;
   background: linear-gradient(180deg, #f0fcfc 0%, #e3f6f6 100%);
 }
 
@@ -58,14 +58,5 @@ const host = usePluginHost(props)
 
 .du-app-page--native .du-app-panel {
   background: transparent;
-}
-
-@media (max-width: 560px) {
-  .du-app-page {
-    padding: 6px;
-  }
-  .du-app-panel {
-    border-radius: 12px;
-  }
 }
 </style>

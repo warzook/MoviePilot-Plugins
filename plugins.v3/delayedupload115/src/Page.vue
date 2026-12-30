@@ -12,6 +12,7 @@ const props = defineProps({
   show_switch: { type: Boolean, default: true },
   initialTab: { type: String, default: 'queue' },
   navKey: { type: String, default: 'main' },
+  layout: { type: String, default: 'dialog' },
 })
 
 const emit = defineEmits(['action', 'close', 'switch', 'layout', 'minimize'])
@@ -249,7 +250,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="du-shell" :class="{ 'du-dark': host.isDark.value, 'du-app': host.isAppRuntime.value }">
+  <div
+    class="du-shell"
+    :class="{
+      'du-dark': host.isDark.value,
+      'du-app': host.isAppRuntime.value,
+      'du-shell--sidebar': layout === 'sidebar',
+    }"
+  >
     <header class="du-topbar" data-native-dialog-header>
       <div class="du-brand">
         <div class="du-brand-icon">
