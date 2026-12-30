@@ -8,6 +8,7 @@ MoviePilot V3 插件集合（自用）。
 | --- | --- | --- |
 | `DelayedUpload115` | 115延迟上传 | 监控本地文件夹，新文件稳定后延迟上传到 115 指定文件夹，可推送上传结果通知 |
 | `WatchReport` | 观影报告 | 按日/周/月/年与用户维度，用图表展示 Emby / Jellyfin 观影时长、播放次数与榜单 |
+| `TraktReport` | Trakt 观影报告 | 独立读取 Trakt 公开观看历史或 ZIP 导出，按日/周/月/年生成观影报告与定时推送 |
 
 ## 观影报告（WatchReport）
 
@@ -94,6 +95,92 @@ MoviePilot V3 插件集合（自用）。
 cd plugins.v3/watchreport
 npm install
 npm run build
+```
+
+## Trakt 观影报告（TraktReport）
+
+完全独立的 Trakt 观影报告插件，**不依赖 Emby / Jellyfin 的 Playback Report，也不修改「观影报告（WatchReport）」插件**。
+适合 Infuse 通过 WebDAV 直连蓝光原盘（BDMV / ISO）、由 Infuse 向 Trakt 上报观影历史的场景：不必为了统计而 remux 原盘，也不需要 Trakt VIP。
+
+### 数据源与同步
+
+- **公开只读 API**：使用自建 Trakt 应用的 **Client ID** + **Trakt 用户名**，读取 `/users/{username}/history/movies` 与 `/history/episodes?extended=full`。Trakt 资料需设为公开；**不发起 OAuth、不占免费账号唯一的 Community App 名额**（Infuse 已占用该名额时仍可正常使用）。
+- **ZIP 导入**：也支持在配置页直接导入 Trakt 手动导出的历史 ZIP（`history/*.json`），可填本地文件路径或 base64 内容。
+- **分钟幂等去重**：对齐 Trakt 官方 #694（2026-03-01 起 `watched_at` 秒/毫秒统一归零），写入前截断到 UTC 分钟，以 `(media_type, item_id, watched_at[:16])` 为幂等键；Infuse 与其他 scrobbler 同一分钟重复上报会自动合并。
+- **增量同步**：首次默认回填 730 天，之后每 60 分钟同步一次；水位回退 2 分钟覆盖补记与跨分钟边界，仅在批次全部成功时推进水位；遇 429 按 `Retry-After` / `X-Ratelimit-Reset` 退避重试。播放事实落在插件本地 SQLite（`trakt.db`）。
+
+### 统计口径
+
+- Trakt 没有实际播放秒数，**时长为按标称片长估算**：优先用 API 返回的 `runtime`，其次查本地元信息缓存 / TMDB，最后按电影 120 分钟、单集 45 分钟兜底（均可在设置页调整）。
+- 因此 KPI 标为「估算时长」「日均估算」，**排行榜、类型分布与偏好按观看次数 `plays` 优先排序**，避免估算时长把榜单带偏。
+- `watched_at` 统一由 UTC 转为 MoviePilot 系统时区后再分桶，日趋势（按小时）、周/月趋势（按天）、年趋势（按月）与 7×24 时段热力不会偏移。
+
+### 功能
+
+- 时间维度：日 / 周 / 月 / 年可切换，支持上一周期 / 下一周期与日期定位；每周起始日可配置。
+- 图表：KPI（估算时长、观看次数、观看条目、活跃天数、日均估算）、趋势柱状图、类型分布环图（电影 / 剧集）、7×24 时段热力、电影与剧集 Top 5。
+- 海报：通过插件后端代理 TMDB 海报（剧集自动回退 TV/Movie 查询），不热链 trakt.tv 图片。
+- 侧栏入口：启用后在侧栏「发现」分组注册「Trakt 观影报告」全页入口（Vue 联邦前端 `TraktReport`，网页端与官方 App 共用）。
+- 缓存：默认 300 秒（30~3600 可调），报告页可手动刷新及「立即同步」。
+- 定时推送：推送前先执行一次轻量增量同步，再按日 / 周 / 月 / 年把刚结束的上一周期报告合成竖版长图（或横版精简图）推送；未配置外网访问地址或渲染失败时退回富文本消息，机制同「观影报告」。
+
+### 接口
+
+| 路径 | 方法 | 说明 |
+| --- | --- | --- |
+| `/meta` | GET | Trakt 数据源、同步水位与前端初始化信息 |
+| `/overview` | GET | 指定周期的 KPI、趋势、类型分布与时段热力（`period`、`date`） |
+| `/ranking` | GET | 指定周期的电影 / 剧集观看次数榜单（`period`、`date`、`limit`） |
+| `/users` | GET | 单账号周期汇总（仅管理员） |
+| `/poster` | GET | 代理获取 TMDB 海报（`item_id`、`media_type`） |
+| `/refresh` | POST | 清除缓存 |
+| `/sync` | POST | 立即执行一次 Trakt 增量同步 |
+| `/import_zip` | POST | 从 Trakt 导出的 ZIP 导入历史（`zip_path` 或 `zip_base64`） |
+| `/image/{token}` | GET | **匿名**读取推送用报告长图（临时令牌 1 小时内有效） |
+
+### 配置项
+
+| 配置项 | 默认值 | 说明 |
+| --- | --- | --- |
+| 启用插件 | 关闭 | 是否启用报告页、定时同步与侧栏入口 |
+| Trakt 用户名 | 空 | Trakt 账号名，资料需设为公开 |
+| Trakt Client ID | 空 | 在 Trakt 自建应用的 Client ID（无需 Client Secret / OAuth） |
+| 首次回填天数 | 730 | 首次同步向前拉取的天数，0 表示全量 |
+| 同步间隔（分钟） | 60 | 定时增量同步频率，5~1440 |
+| 电影默认片长（分钟） | 120 | API / TMDB 都无片长时的电影兜底值 |
+| 单集默认片长（分钟） | 45 | API / TMDB 都无片长时的单集兜底值 |
+| 排除条目（TMDB ID） | 空 | 逗号分隔，这些条目的播放记录不计入统计 |
+| ZIP 路径 / base64 导入 | - | 配置页手动导入 Trakt 导出的历史 ZIP |
+| 显示侧栏入口 | 开启 | 在侧栏「发现」分组注册全页入口 |
+| 默认维度 | 月 | 打开报告页时默认的时间粒度 |
+| 每周起始日 | 周一 | 「周」维度的起止日期（周一~周日） |
+| 缓存时长（秒） | 300 | 同一查询结果复用时间，30~3600 |
+| 启用定时推送 | 关闭 | 是否按周期推送 Trakt 观影报告 |
+| 推送周期 | 周报 | 可多选日报 / 周报 / 月报 / 年报 |
+| 推送时间 | 09:00 | 按服务器时区在整点推送 |
+| 附带完整报告长图 | 开启 | 合成竖版长图随推送发送；需配置外网访问地址，失败时退回文字推送 |
+| 精简推送图（横版） | 关闭 | 改发 1200×675 横版精简图，突出 Top 3 |
+
+### 依赖与注意事项
+
+- 需要 **MoviePilot v3.3.6 及以上**（Vue 联邦插件运行时与侧栏导航能力）。
+- Trakt 账号资料需设为公开；免费账号只能用公开只读 API，否则 OAuth 会与 Infuse 争抢唯一的 Community App 名额。
+- Trakt 的 scrobble 有约 80% 完成度门槛，配合分钟去重后「观看次数」可能略低于 Emby / Infuse 本地计数；蓝光分天看完或暂停较多时，估算时长会高于实际观看时间。
+- Trakt 公开历史只有单个账号视角，没有本地片源、音乐类型与多用户维度；包含多年历史，环比与月 / 年报告首日即有数据。
+- 长图渲染依赖 Pillow 与内置开源字体 **Noto Sans SC**（`plugins.v3/traktreport/res/NotoSansSC-VF.ttf`，SIL OFL 1.1，许可见同目录 `OFL.txt`）。
+- 前端构建产物 `plugins.v3/traktreport/dist/assets/remoteEntry.js` 已随仓库提交，无需在容器内安装 Node.js。前端源码位于 `plugins.v3/traktreport/src/`，修改后重新构建：
+
+```bash
+cd plugins.v3/traktreport
+npm install
+npm run build
+```
+
+- 纯逻辑与增量同步单测（不依赖 MoviePilot 运行时）：
+
+```bash
+cd plugins.v3/traktreport
+python3 -m unittest discover -s tests -v
 ```
 
 ## 115延迟上传（DelayedUpload115）

@@ -124,5 +124,18 @@
       "v0.5.1": "侧栏全页模式的页面背景圆角改为跟随 MoviePilot 表面圆角（--app-surface-radius），不再是无圆角直角背景。",
       "v0.5.2": "侧栏全页模式去掉页面自身背景（透明透出宿主背景），仅保留卡片表面，亮色主题下不再出现整块浅灰底色。"
     }
+  },
+  "TraktReport": {
+    "name": "Trakt 观影报告",
+    "description": "独立读取 Trakt 公开观看历史（免 OAuth、不占免费账号 Community App 名额）或导入导出 ZIP，生成日 / 周 / 月 / 年观影报告与定时推送；时长按标称片长估算，榜单按观看次数排序，不影响现有「观影报告」插件。",
+    "labels": "观影,报告,统计,图表,Trakt,Infuse,蓝光",
+    "version": "0.1.0",
+    "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
+    "author": "warzook",
+    "level": 1,
+    "system_version": ">=3.3.6,<4",
+    "history": {
+      "v0.1.0": "首个版本：完全独立的 Trakt 观影报告插件。通过公开只读 API（Client ID + 用户名）分页拉取电影与剧集观看历史，支持 429 退避、ZIP 导出导入与本地 SQLite 落库；按 Trakt #694 分钟口径以 (media_type, item_id, UTC 分钟) 幂等去重并支持重叠窗口增量同步；按日/周/月/年展示 KPI、趋势、7×24 热力、类型分布与按观看次数排序的电影/剧集榜单，支持定时同步、定时推送（竖版长图 / 横版精简图 / 富文本降级）与 TMDB 海报代理。"
+    }
   }
 }
