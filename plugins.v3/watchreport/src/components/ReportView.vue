@@ -883,10 +883,12 @@ onBeforeUnmount(() => {
 .wr-shell *::after {
   box-sizing: border-box;
 }
-/* 侧栏全页模式：铺满宿主内容区，去掉弹窗式的居中限宽；背景圆角对齐 MoviePilot 表面圆角 */
+/* 侧栏全页模式：铺满宿主内容区，去掉弹窗式的居中限宽；
+   不铺自己的底色（透出宿主背景），卡片自带半透明表面 */
 .wr-shell--sidebar {
   min-height: 100%;
-  border-radius: var(--app-surface-radius, var(--mp-panel-radius, 20px));
+  background: transparent;
+  border-radius: 0;
   padding: 22px clamp(18px, 2.6vw, 40px) 44px;
 }
 
