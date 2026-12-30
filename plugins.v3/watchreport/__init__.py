@@ -135,7 +135,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.4.2"
+    plugin_version = "0.4.3"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40

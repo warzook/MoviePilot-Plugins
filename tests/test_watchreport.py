@@ -1220,6 +1220,32 @@ def test_report_image_render_jpeg():
     assert day_image.size[0] == 1080
 
 
+def test_poster_text_scrim_and_shadow():
+    """海报文字可读性：亮色海报底部强压暗，片名与时长带模糊投影。"""
+    import io
+
+    from PIL import Image
+
+    img = _image_module()
+    renderer = img.ReportImageRenderer(_sample_image_data())
+    buffer = io.BytesIO()
+    Image.new("RGB", (250, 375), (255, 255, 255)).save(buffer, "JPEG")
+    art = renderer.draw_poster(
+        {
+            "title": "亮色海报",
+            "duration": 3600,
+            "plays": 2,
+            "poster": buffer.getvalue(),
+        },
+        1,
+        250,
+        375,
+    ).convert("RGB")
+    # 顶部保持海报原色，底部被强压暗到接近黑色
+    assert min(art.getpixel((240, 10))) > 190
+    assert max(art.getpixel((12, 370))) < 80
+
+
 def test_publish_image_and_anonymous_endpoint(tmp_path):
     """长图发布：写入数据目录并返回匿名 token 地址，端点校验 token 与过期时间。"""
     plugin = _make_plugin()

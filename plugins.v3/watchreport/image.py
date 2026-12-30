@@ -515,13 +515,14 @@ class ReportImageRenderer:
         layer = self.overlay((width, height))
         draw = ImageDraw.Draw(layer)
 
-        # 底部压暗，保证片名可读
-        start = int(height * 0.45)
+        # 底部压暗：起点提前到 25% 高度、最高 alpha 245、曲线更陡，
+        # 让亮色海报上的片名也能与背景拉开对比度
+        start = int(height * 0.25)
         for y in range(start, height):
             ratio = (y - start) / max(1, height - start)
             draw.line(
                 [(0, y), (width, y)],
-                fill=(0, 0, 0, int(205 * (ratio ** 1.7))),
+                fill=(0, 0, 0, int(245 * (ratio ** 1.2))),
             )
 
         # 排名角标
@@ -556,9 +557,22 @@ class ReportImageRenderer:
         line_h = round(18 * scale)
         meta_y = height - round(34 * scale)
         base_y = meta_y - round(6 * scale) - len(lines) * line_h
-        for index, line in enumerate(lines):
-            draw.text((text_x, base_y + index * line_h), line, font=title_font, fill=(255, 255, 255, 255))
-        draw.text((text_x, meta_y), meta, font=meta_font, fill=(255, 255, 255, 200))
+        items = [
+            ((text_x, base_y + index * line_h), line, title_font, (255, 255, 255, 255))
+            for index, line in enumerate(lines)
+        ]
+        items.append(((text_x, meta_y), meta, meta_font, (255, 255, 255, 230)))
+
+        # 文字投影：先画一层偏移的模糊黑影，再叠白色文字，亮色/复杂海报上更清晰
+        shadow = self.overlay((width, height))
+        shadow_draw = ImageDraw.Draw(shadow)
+        shadow_dy = max(2, round(2 * scale))
+        shadow_blur = max(2, round(2.6 * scale))
+        for (px, py), text, font_obj, _ in items:
+            shadow_draw.text((px, py + shadow_dy), text, font=font_obj, fill=(0, 0, 0, 235))
+        layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(shadow_blur)))
+        for (px, py), text, font_obj, color in items:
+            draw.text((px, py), text, font=font_obj, fill=color)
 
         art.alpha_composite(layer)
         return art
