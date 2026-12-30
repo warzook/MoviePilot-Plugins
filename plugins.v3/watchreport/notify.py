@@ -154,13 +154,13 @@ def image_range_text(period: Any, rng: PeriodRange) -> str:
     start = rng.start
     last = (rng.end - timedelta(days=1)).date()
     if normalized == "day":
-        return f"{start.month}.{start.day}"
+        return f"{start.month:02d}.{start.day:02d}"
     if normalized == "week":
         if start.year == last.year:
-            return f"{start.month}.{start.day} – {last.month}.{last.day}"
+            return f"{start.month:02d}.{start.day:02d} – {last.month:02d}.{last.day:02d}"
         return (
-            f"{start.year}.{start.month}.{start.day} – "
-            f"{last.year}.{last.month}.{last.day}"
+            f"{start.year}.{start.month:02d}.{start.day:02d} – "
+            f"{last.year}.{last.month:02d}.{last.day:02d}"
         )
     if normalized == "month":
         return f"{start.year} 年 {start.month} 月"

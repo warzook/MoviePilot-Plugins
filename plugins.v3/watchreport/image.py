@@ -704,7 +704,7 @@ class ReportImageRenderer:
                     fill=_rgba(TEXT, 165),
                 )
 
-    def _section_title(self, draw, x: int, y: int, title: str, sub: str = "", width: int = 992) -> None:
+    def _section_title(self, draw, x: int, y: int, title: str, sub: str = "", width: int = W - 2 * PAD - 56) -> None:
         """绘制卡片标题：左侧强调条 + 标题 + 右侧副标题。"""
         draw.rounded_rectangle([x, y + 4, x + 4, y + 22], radius=2, fill=_rgba(ACCENT, 255))
         draw.text((x + 14, y), title, font=self.font(20, 600), fill=TEXT)
@@ -721,7 +721,9 @@ class ReportImageRenderer:
         """绘制 Top 榜单：电影 / 剧集各一行竖版海报。"""
         tx = PAD + 28
         prefix = SECTION_PREFIX.get(self.data.period, "本周")
-        self._section_title(draw, tx, y + 24, f"{prefix} Top 榜单", "电影 · 剧集")
+        labels = [label for label, items in rows if items]
+        sub = " · ".join(labels) if labels else "电影 · 剧集"
+        self._section_title(draw, tx, y + 24, f"{prefix} Top 榜单", sub)
         row_top = y + 66
         inner_w = W - 2 * PAD
         for row_index, (label, items) in enumerate(rows):

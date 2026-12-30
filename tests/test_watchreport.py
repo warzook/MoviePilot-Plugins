@@ -1133,6 +1133,10 @@ def test_image_range_text_and_caption():
     """长图头部紧凑周期文案与图片推送导语文案。"""
     assert notify.image_range_text("day", mod.resolve_range("day", "2026-12-29")) == "12.29"
     assert notify.image_range_text("week", mod.resolve_range("week", "2026-12-23")) == "12.21 – 12.27"
+    assert (
+        notify.image_range_text("week", mod.resolve_range("week", "2026-12-30"))
+        == "2026.12.28 – 2027.01.03"
+    )
     assert notify.image_range_text("month", mod.resolve_range("month", "2026-11-15")) == "2026 年 11 月"
     assert notify.image_range_text("year", mod.resolve_range("year", "2026-06-01")) == "2026 年"
     caption = notify.build_image_caption(
