@@ -299,7 +299,7 @@ onBeforeUnmount(() => {
           <span>设置</span>
         </button>
         <button
-          v-if="!host.isAppRuntime.value"
+          v-if="!host.isAppRuntime.value && layout !== 'sidebar'"
           type="button"
           class="du-btn du-btn--line du-btn--icon du-btn--close"
           aria-label="关闭"
