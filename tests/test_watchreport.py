@@ -105,6 +105,10 @@ def _make_plugin(handler=None, **overrides):
     plugin._library_cache = {}
     plugin._folders_cache = {}
     plugin._library_lock = mod.threading.Lock()
+    plugin._push_image = True
+    plugin._image_tokens = {}
+    plugin._image_lock = mod.threading.Lock()
+    plugin._image_cleanup_at = 0.0
     for key, value in overrides.items():
         setattr(plugin, key, value)
     if handler is not None:
@@ -1050,3 +1054,256 @@ def test_api_push_test_permissions_and_result(monkeypatch):
     assert data["viewer"] == "全部用户"
     assert len(sent) == 1 and sent[0]["username"] == "admin"
     assert sent[0]["rich_content"].title.startswith("🎬 观影周报")
+
+
+# ------------------------------------------------------------------ 推送长图（方案 B）
+
+
+def _jpeg_bytes(color=(30, 60, 90), size=(60, 90)):
+    """生成一张合法的 JPEG 字节，用于模拟媒体服务器海报。"""
+    import io
+
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
+def _image_module():
+    """导入插件包内的长图渲染模块。"""
+    import importlib
+
+    return importlib.import_module("watchreport_test_pkg.image")
+
+
+def _sample_image_data(**overrides):
+    """构造一份周报长图数据（可覆盖字段）。"""
+    img = _image_module()
+    rng = mod.resolve_range("week", "2026-12-23", week_start=1)
+    kpis = {
+        "duration": {"value": 45240, "prev": 33600},
+        "plays": {"value": 38, "prev": 30},
+        "items": {"value": 21, "prev": 18},
+        "active_days": {"value": 6, "total_days": 7},
+        "avg_per_day": {"value": 6462, "prev": 4800},
+    }
+    trend = {
+        "labels": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
+        "duration": [3600, 2700, 0, 5700, 9000, 14280, 9960],
+        "count": [3, 2, 0, 4, 6, 9, 7],
+    }
+    types = [
+        {"name": "电影", "duration": 27120},
+        {"name": "剧集", "duration": 18120},
+    ]
+    heat = [[0] * 24 for _ in range(7)]
+    heat[4][21] = 900
+    heat[5][21] = 1200
+    heat[5][20] = 700
+    heat[6][21] = 500
+    ranking = {
+        "movies": [
+            {"title": "沙丘 2", "item_id": "m1", "duration": 9960, "plays": 2},
+            {"title": "奥本海默", "item_id": "m2", "duration": 7680, "plays": 1},
+        ],
+        "tvs": [
+            {"title": "繁花", "item_id": "e1", "poster_item_id": "series-1", "duration": 19200, "plays": 8},
+        ],
+    }
+    posters = {"m1": _jpeg_bytes(), "series-1": _jpeg_bytes((90, 40, 40))}
+    kwargs = dict(
+        period="week",
+        rng=rng,
+        viewer_name="张三",
+        kpis=kpis,
+        types=types,
+        heatmap={"duration": heat},
+        trend=trend,
+        ranking=ranking,
+        posters=posters,
+        generated_at="2026.12.28 09:00 生成",
+        footer_link="https://mp.example.com/#/plugins",
+    )
+    kwargs.update(overrides)
+    return img.build_report_image_data(**kwargs)
+
+
+def test_image_range_text_and_caption():
+    """长图头部紧凑周期文案与图片推送导语文案。"""
+    assert notify.image_range_text("day", mod.resolve_range("day", "2026-12-29")) == "12.29"
+    assert notify.image_range_text("week", mod.resolve_range("week", "2026-12-23")) == "12.21 – 12.27"
+    assert notify.image_range_text("month", mod.resolve_range("month", "2026-11-15")) == "2026 年 11 月"
+    assert notify.image_range_text("year", mod.resolve_range("year", "2026-06-01")) == "2026 年"
+    caption = notify.build_image_caption(
+        "week", "张三", {"duration": {"value": 45240, "prev": 33600}}
+    )
+    assert caption == "张三 · 这周看了 12 小时 34 分，比上周多看了 3 小时 14 分。"
+
+
+def test_build_report_image_data():
+    """长图数据：标题、KPI、趋势、榜单、偏好与页脚文案。"""
+    data = _sample_image_data()
+    assert data.period == "week"
+    assert data.title == "观影周报"
+    assert data.range_text == "12.21 – 12.27"
+    assert data.viewer == "张三"
+    assert "12 小时 34 分" in data.lead
+    assert data.trend_sub == "按天 · 观看时长"
+    assert [card["label"] for card in data.kpis] == ["观影时长", "播放次数", "观看条目", "活跃天数"]
+    assert data.kpis[0] == {"label": "观影时长", "value": "12h 34m", "sub": "较上周 +35%", "positive": True}
+    assert data.kpis[1]["sub"] == "日均 5.4 次"
+    assert data.kpis[2]["value"] == "21"
+    assert data.kpis[3]["value"] == "6 / 7"
+    assert len(data.movies) == 2 and data.movies[0]["poster"] is not None
+    assert data.tvs[0]["title"] == "繁花" and data.tvs[0]["poster"] is not None
+    assert data.prefs[0] == ("黄金时段", "周六 21:00–22:00")
+    assert data.prefs[1] == ("最投入的一天", "周六 · 3h 58m")
+    assert data.prefs[2] == ("最爱类型", "电影 · 60%")
+    assert data.footer_link == "查看完整报告 · mp.example.com"
+
+    day_data = _sample_image_data(period="day", rng=mod.resolve_range("day", "2026-12-29"))
+    assert day_data.title == "观影日报"
+    assert day_data.trend_sub == "按小时 · 观看时长"
+    assert day_data.prefs[1][0] == "最投入的时段"
+    year_data = _sample_image_data(period="year", rng=mod.resolve_range("year", "2026-06-01"))
+    assert year_data.title == "年度观影报告"
+    assert year_data.trend_sub == "按月 · 观看时长"
+
+
+def test_report_image_render_jpeg():
+    """长图渲染：输出 1080 宽 JPEG，缺海报 / 空数据 / 日报 24 小时都能渲染。"""
+    import io
+
+    from PIL import Image
+
+    img = _image_module()
+    data = _sample_image_data()
+    content = img.render_report_image(data)
+    assert content[:2] == b"\xff\xd8"
+    image = Image.open(io.BytesIO(content))
+    assert image.size[0] == 1080
+    assert image.size[1] > 1800
+    assert len(content) > 20 * 1024
+
+    # 没有海报字节时退回占位卡；没有榜单 / 偏好时高度缩短
+    bare = _sample_image_data(posters={})
+    bare_image = Image.open(io.BytesIO(img.render_report_image(bare)))
+    assert bare_image.size[0] == 1080
+
+    empty = _sample_image_data(
+        ranking={"movies": [], "tvs": []},
+        types=[],
+        heatmap={"duration": []},
+        trend={"labels": [], "duration": []},
+        posters={},
+    )
+    empty_image = Image.open(io.BytesIO(img.render_report_image(empty)))
+    assert empty_image.size[0] == 1080
+    assert empty_image.size[1] < image.size[1]
+
+    # 日报 24 根柱子
+    day_rng = mod.resolve_range("day", "2026-12-29")
+    day = _sample_image_data(
+        period="day",
+        rng=day_rng,
+        trend={
+            "labels": [f"{hour}时" for hour in range(24)],
+            "duration": [600 if hour == 21 else 0 for hour in range(24)],
+        },
+    )
+    day_image = Image.open(io.BytesIO(img.render_report_image(day)))
+    assert day_image.size[0] == 1080
+
+
+def test_publish_image_and_anonymous_endpoint(tmp_path):
+    """长图发布：写入数据目录并返回匿名 token 地址，端点校验 token 与过期时间。"""
+    plugin = _make_plugin()
+    plugin._image_dir = lambda: tmp_path
+    plugin._public_base = lambda: "https://mp.example.com"
+    plugin._plugin_id = lambda: "WatchReport"
+
+    content = b"\xff\xd8\xfffake-jpeg"
+    url = plugin._publish_image(content, "abc123def456")
+    assert url.startswith("https://mp.example.com/api/v1/plugin/WatchReport/image/")
+    assert url.endswith(".jpg")
+    token = url.rsplit("/", 1)[-1][:-4]
+    assert len(token) >= 16
+    assert (tmp_path / "abc123def456.jpg").read_bytes() == content
+
+    response = plugin.api_image(token + ".jpg")
+    assert response.body == content
+    assert response.media_type == "image/jpeg"
+
+    # 相同摘要复用同一文件
+    url2 = plugin._publish_image(content, "abc123def456")
+    assert url2 != url
+
+    with pytest.raises(HTTPException) as exc:
+        plugin.api_image("short")
+    assert exc.value.status_code == 404
+
+    with pytest.raises(HTTPException) as exc:
+        plugin.api_image("unknown-token-123")
+    assert exc.value.status_code == 404
+
+    # 过期 token 失效
+    plugin._image_tokens[token] = ("abc123def456.jpg", 0.0)
+    with pytest.raises(HTTPException) as exc:
+        plugin.api_image(token)
+    assert exc.value.status_code == 404
+
+    # 未配置外网域名时不发布
+    plugin._public_base = lambda: ""
+    assert plugin._publish_image(content, "abc123def456") == ""
+
+
+def test_send_push_with_report_image_and_fallback(tmp_path):
+    """开启长图时发送图片消息（无 rich_content）；无外网域名时退回文字富文本。"""
+    plugin = _make_plugin(_push_handler)
+    plugin._image_dir = lambda: tmp_path
+    plugin._public_base = lambda: "https://mp.example.com"
+    plugin._plugin_id = lambda: "WatchReport"
+    sent: List[Dict[str, Any]] = []
+    plugin.post_message = lambda **kwargs: sent.append(kwargs)
+    connection = mod.MediaConnection(name="Emby", type="emby", host="http://emby", api_key="key")
+    client = FakeClient(_push_handler)
+    rng = mod.resolve_range("week", "2026-12-23", week_start=1)
+
+    assert plugin._send_push_for("week", rng, client, connection, "u1", "张三", "warzook", "https://mp.example.com/#/plugins")
+    assert len(sent) == 1
+    message = sent[0]
+    assert message["title"].startswith("🎬 观影周报")
+    assert message["image"].startswith("https://mp.example.com/api/v1/plugin/WatchReport/image/")
+    assert "rich_content" not in message
+    assert message["text"].startswith("张三 · 这周看了")
+    assert "查看完整报告" not in message["text"]
+    files = list(tmp_path.glob("*.jpg"))
+    assert len(files) == 1
+    assert files[0].read_bytes()[:2] == b"\xff\xd8"
+
+    # 未配置外网域名：退回原来的富文本消息
+    plugin._public_base = lambda: ""
+    sent.clear()
+    assert plugin._send_push_for("week", rng, client, connection, "u1", "张三", "warzook", "https://mp.example.com/#/plugins")
+    assert len(sent) == 1
+    assert sent[0]["rich_content"].title == sent[0]["title"]
+    assert "image" not in sent[0]
+
+    # 关闭长图开关：同样走富文本
+    plugin._push_image = False
+    sent.clear()
+    plugin._public_base = lambda: "https://mp.example.com"
+    assert plugin._send_push_for("week", rng, client, connection, "u1", "张三", "warzook", "")
+    assert len(sent) == 1
+    assert "image" not in sent[0]
+    assert sent[0]["rich_content"].title.startswith("🎬 观影周报")
+
+
+def test_push_config_image_toggle():
+    """长图开关默认开启，可显式关闭。"""
+    plugin = _make_plugin()
+    plugin.init_plugin({"enabled": True, "push_enabled": True, "push_periods": ["week"]})
+    assert plugin._push_image is True
+    plugin.init_plugin({"enabled": True, "push_enabled": True, "push_periods": ["week"], "push_image": False})
+    assert plugin._push_image is False

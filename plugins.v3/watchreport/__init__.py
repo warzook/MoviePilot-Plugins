@@ -7,12 +7,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
+import secrets
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 import pytz
@@ -54,6 +59,7 @@ from .client import MediaConnection, PlaybackReportClient, discover_connections
 from .notify import (
     DEFAULT_TOP_LIMIT,
     PERIOD_NAMES,
+    build_image_caption,
     build_push_cron,
     build_push_message,
     normalize_periods,
@@ -64,6 +70,9 @@ _DEFAULT_CACHE_TTL = 300
 _DEFAULT_LIMIT = 5
 _DEFAULT_PUSH_HOUR = 9
 _MAX_POSTER_CACHE = 120
+_IMAGE_TOKEN_TTL = 3600
+_IMAGE_RETENTION = 7 * 86400
+_IMAGE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 
 def _ok(data: Any, message: str = "") -> Dict[str, Any]:
@@ -126,7 +135,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.3.0"
+    plugin_version = "0.4.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -144,6 +153,7 @@ class WatchReport(_PluginBase):
     _push_enabled: bool = False
     _push_periods: List[str] = []
     _push_hour: int = _DEFAULT_PUSH_HOUR
+    _push_image: bool = True
 
     def __init__(self) -> None:
         """初始化缓存与线程安全锁。"""
@@ -158,6 +168,9 @@ class WatchReport(_PluginBase):
         self._library_lock = threading.Lock()
         self._poster_cache: "OrderedDict[Tuple[str, str], Tuple[bytes, str]]" = OrderedDict()
         self._poster_lock = threading.Lock()
+        self._image_tokens: Dict[str, Tuple[str, float]] = {}
+        self._image_lock = threading.Lock()
+        self._image_cleanup_at: float = 0.0
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """
@@ -177,6 +190,7 @@ class WatchReport(_PluginBase):
         self._push_enabled = False
         self._push_periods = []
         self._push_hour = _DEFAULT_PUSH_HOUR
+        self._push_image = True
         if not config:
             return
         self._enabled = bool(config.get("enabled"))
@@ -194,6 +208,7 @@ class WatchReport(_PluginBase):
         self._push_hour = normalize_push_hour(
             config.get("push_hour"), _DEFAULT_PUSH_HOUR
         )
+        self._push_image = bool(config.get("push_image", True))
 
     def get_state(self) -> bool:
         """返回插件是否启用。"""
@@ -224,6 +239,7 @@ class WatchReport(_PluginBase):
                 "push_enabled": False,
                 "push_periods": ["week"],
                 "push_hour": _DEFAULT_PUSH_HOUR,
+                "push_image": True,
             },
         )
 
@@ -320,6 +336,13 @@ class WatchReport(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "发送一条测试推送消息",
+            },
+            {
+                "path": "/image/{token}",
+                "endpoint": self.api_image,
+                "methods": ["GET"],
+                "allow_anonymous": True,
+                "summary": "匿名读取推送报告长图",
             },
         ]
 
@@ -1074,6 +1097,188 @@ class WatchReport(_PluginBase):
             return []
         return [user for user in users if getattr(user, "is_active", True)]
 
+    # ------------------------------------------------------------------ 推送长图
+
+    def _plugin_id(self) -> str:
+        """返回插件实例 ID，用于拼接插件 API 路径。"""
+        return str(getattr(self, "plugin_instance_id", "") or self.__class__.__name__)
+
+    def _public_base(self) -> str:
+        """返回 MoviePilot 对外访问地址；未配置 APP_DOMAIN 时返回空串。"""
+        try:
+            base = settings.MP_DOMAIN("")
+        except Exception:
+            return ""
+        return str(base or "").rstrip("/")
+
+    def _image_dir(self) -> Path:
+        """推送长图落盘目录（插件数据目录下的 images）。"""
+        directory = self.get_data_path() / "images"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _cleanup_images(self, directory: Path, now: float) -> None:
+        """每小时最多清理一次超过保留期的长图文件。"""
+        if now - self._image_cleanup_at < 3600:
+            return
+        self._image_cleanup_at = now
+        try:
+            for item in directory.glob("*.jpg"):
+                if now - item.stat().st_mtime > _IMAGE_RETENTION:
+                    item.unlink(missing_ok=True)
+        except Exception as exc:
+            logger.debug(f"观影报告长图清理失败：{exc}")
+
+    def _publish_image(self, content: bytes, digest: str) -> str:
+        """把长图写入插件数据目录，并生成带随机 token 的匿名访问地址。"""
+        if not content:
+            return ""
+        base = self._public_base()
+        if not base:
+            return ""
+        try:
+            directory = self._image_dir()
+            filename = f"{digest}.jpg"
+            path = directory / filename
+            if not path.exists():
+                path.write_bytes(content)
+            now = time.time()
+            token = secrets.token_urlsafe(18)
+            with self._image_lock:
+                self._image_tokens = {
+                    key: value
+                    for key, value in self._image_tokens.items()
+                    if value[1] > now
+                }
+                self._image_tokens[token] = (filename, now + _IMAGE_TOKEN_TTL)
+            self._cleanup_images(directory, now)
+            prefix = str(getattr(settings, "API_V1_STR", "/api/v1") or "/api/v1").rstrip("/")
+            return f"{base}{prefix}/plugin/{self._plugin_id()}/image/{token}.jpg"
+        except Exception as exc:
+            logger.warn(f"观影报告长图发布失败：{exc}")
+            return ""
+
+    def api_image(self, token: str) -> FastAPIResponse:
+        """匿名读取推送长图：凭随机 token 访问，1 小时有效。"""
+        raw = str(token or "")
+        if raw.lower().endswith(".jpg"):
+            raw = raw[:-4]
+        if not _IMAGE_TOKEN_PATTERN.match(raw):
+            raise HTTPException(status_code=404, detail="图片不存在或已过期")
+        now = time.time()
+        with self._image_lock:
+            entry = self._image_tokens.get(raw)
+            if entry and entry[1] <= now:
+                self._image_tokens.pop(raw, None)
+                entry = None
+        if not entry:
+            raise HTTPException(status_code=404, detail="图片不存在或已过期")
+        try:
+            content = (self._image_dir() / entry[0]).read_bytes()
+        except Exception:
+            raise HTTPException(status_code=404, detail="图片不存在或已过期")
+        return FastAPIResponse(
+            content=content,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    def _image_digest(self, data: Any, posters: Dict[str, bytes]) -> str:
+        """按展示数据与海报内容生成缓存摘要，避免重复渲染。"""
+        payload = {
+            "period": data.period,
+            "title": data.title,
+            "range_text": data.range_text,
+            "viewer": data.viewer,
+            "lead": data.lead,
+            "generated_at": data.generated_at,
+            "kpis": data.kpis,
+            "trend_labels": data.trend_labels,
+            "trend_duration": data.trend_duration,
+            "trend_sub": data.trend_sub,
+            "movies": [
+                {key: value for key, value in item.items() if key != "poster"}
+                for item in data.movies
+            ],
+            "tvs": [
+                {key: value for key, value in item.items() if key != "poster"}
+                for item in data.tvs
+            ],
+            "types": data.types,
+            "heatmap": data.heatmap,
+            "prefs": data.prefs,
+            "footer_link": data.footer_link,
+        }
+        hasher = hashlib.sha1(
+            json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode(
+                "utf-8"
+            )
+        )
+        for key in sorted(posters):
+            hasher.update(hashlib.sha1(posters[key] or b"").digest())
+        return hasher.hexdigest()[:16]
+
+    def _build_report_image(
+        self,
+        period: str,
+        rng: PeriodRange,
+        client: PlaybackReportClient,
+        viewer_name: str,
+        overview: Dict[str, Any],
+        ranking: Dict[str, List[Dict[str, Any]]],
+        link: str,
+    ) -> str:
+        """渲染并发布推送长图，返回匿名访问地址；失败或无外网域名时返回空串。"""
+        if not self._public_base():
+            return ""
+        try:
+            from .image import build_report_image_data, render_report_image
+        except Exception as exc:
+            logger.warn(f"观影报告长图模块不可用：{exc}")
+            return ""
+
+        posters: Dict[str, bytes] = {}
+        candidates = list((ranking or {}).get("movies") or [])[:DEFAULT_TOP_LIMIT] + list(
+            (ranking or {}).get("tvs") or []
+        )[:DEFAULT_TOP_LIMIT]
+        for item in candidates:
+            poster_id = str(item.get("poster_item_id") or item.get("item_id") or "").strip()
+            if not poster_id or poster_id in posters:
+                continue
+            try:
+                ok, content, _ = client.poster(poster_id)
+            except Exception:
+                ok, content = False, None
+            if ok and content:
+                posters[poster_id] = content
+
+        try:
+            data = build_report_image_data(
+                period,
+                rng,
+                viewer_name,
+                overview.get("kpis") or {},
+                overview.get("types") or [],
+                overview.get("heatmap") or {},
+                overview.get("trend") or {},
+                ranking or {"movies": [], "tvs": []},
+                posters=posters,
+                generated_at=datetime.now().strftime("%Y.%m.%d %H:%M 生成"),
+                footer_link=link,
+                top_limit=DEFAULT_TOP_LIMIT,
+            )
+            digest = self._image_digest(data, posters)
+            directory = self._image_dir()
+            path = directory / f"{digest}.jpg"
+            if path.exists():
+                content = path.read_bytes()
+            else:
+                content = render_report_image(data)
+            return self._publish_image(content, digest)
+        except Exception as exc:
+            logger.warn(f"观影报告长图生成失败：{exc}")
+            return ""
+
     def _send_push_for(
         self,
         period: str,
@@ -1102,6 +1307,7 @@ class WatchReport(_PluginBase):
         ranking, _ = self._build_ranking(
             client, connection, rng, user_id, DEFAULT_TOP_LIMIT
         )
+        ranking = ranking or {"movies": [], "tvs": []}
         content, text = build_push_message(
             period,
             rng,
@@ -1110,10 +1316,26 @@ class WatchReport(_PluginBase):
             overview.get("types") or [],
             overview.get("heatmap") or {},
             overview.get("trend") or {},
-            ranking or {"movies": [], "tvs": []},
+            ranking,
             link=link,
             top_limit=DEFAULT_TOP_LIMIT,
         )
+        image_url = ""
+        if self._push_image:
+            image_url = self._build_report_image(
+                period, rng, client, viewer_name, overview, ranking, link
+            )
+        if image_url:
+            # 方案 B：长图承载完整信息，消息只保留标题、一句导语与链接
+            self.post_message(
+                mtype=MessageType.Plugin,
+                title=content.title,
+                text=build_image_caption(period, viewer_name, kpis),
+                image=image_url,
+                link=link,
+                username=username,
+            )
+            return True
         self.post_message(
             mtype=MessageType.Plugin,
             title=content.title,

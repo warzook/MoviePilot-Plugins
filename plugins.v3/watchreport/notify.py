@@ -148,6 +148,31 @@ def push_title(period: Any, rng: PeriodRange) -> str:
     return f"🎬 年度观影报告 · {start.year}"
 
 
+def image_range_text(period: Any, rng: PeriodRange) -> str:
+    """生成报告长图头部的紧凑周期文案（如 `12.21 – 12.27`）。"""
+    normalized = normalize_period(period, rng.period)
+    start = rng.start
+    last = (rng.end - timedelta(days=1)).date()
+    if normalized == "day":
+        return f"{start.month}.{start.day}"
+    if normalized == "week":
+        if start.year == last.year:
+            return f"{start.month}.{start.day} – {last.month}.{last.day}"
+        return (
+            f"{start.year}.{start.month}.{start.day} – "
+            f"{last.year}.{last.month}.{last.day}"
+        )
+    if normalized == "month":
+        return f"{start.year} 年 {start.month} 月"
+    return f"{start.year} 年"
+
+
+def build_image_caption(period: Any, viewer_name: str, kpis: Dict[str, Any]) -> str:
+    """生成随长图一起发送的简短文案（一句导语，含环比）。"""
+    duration = (kpis or {}).get("duration") or {}
+    return build_lead(period, viewer_name, duration.get("value"), duration.get("prev"))
+
+
 def build_lead(period: Any, viewer_name: str, duration: Any, prev_duration: Any) -> str:
     """生成导语：一句人话总结本周期观看情况，含与上一周期的对比。"""
     normalized = normalize_period(period)

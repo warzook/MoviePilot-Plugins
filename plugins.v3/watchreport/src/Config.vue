@@ -28,6 +28,7 @@ const DEFAULTS = {
   push_enabled: false,
   push_periods: ['week'],
   push_hour: 9,
+  push_image: true,
 }
 
 const PERIODS = [
@@ -99,6 +100,7 @@ function hydrate(config) {
   draft.push_periods = normalizePeriods(merged.push_periods)
   const pushHour = Number(merged.push_hour)
   draft.push_hour = Number.isFinite(pushHour) && pushHour >= 0 && pushHour <= 23 ? Math.trunc(pushHour) : 9
+  draft.push_image = merged.push_image !== false
 }
 
 hydrate(props.initialConfig)
@@ -231,6 +233,7 @@ function handleSave() {
     push_enabled: Boolean(draft.push_enabled),
     push_periods: [...draft.push_periods],
     push_hour: Number.isFinite(Number(draft.push_hour)) ? Math.trunc(Number(draft.push_hour)) : 9,
+    push_image: Boolean(draft.push_image),
   }
   emit('save', complete)
 }
@@ -469,7 +472,7 @@ onMounted(() => {
       <section class="wr-card">
         <div class="wr-section-head">
           <h2 class="wr-section-title">报告推送</h2>
-          <p class="wr-section-desc">定时把观影总结以富文本消息推送到 MoviePilot 通知渠道</p>
+          <p class="wr-section-desc">定时把观影总结推送为一张完整的报告长图（文字推送作为降级回退）</p>
         </div>
         <div class="wr-options">
           <div class="wr-option">
@@ -478,6 +481,15 @@ onMounted(() => {
               <div class="wr-option-hint">按所选周期推送刚结束的上一周期报告；普通用户仅收到自己的数据</div>
             </div>
             <VSwitch v-model="draft.push_enabled" :color="ACCENT" hide-details density="compact" />
+          </div>
+          <div class="wr-option">
+            <div class="wr-option-text">
+              <div class="wr-option-label">附带完整报告长图</div>
+              <div class="wr-option-hint">
+                把标题、KPI、趋势、Top 海报、类型与时段热力合成一张竖版长图随推送发送；需在系统设置中配置外网访问地址，未配置或生成失败时自动退回文字推送
+              </div>
+            </div>
+            <VSwitch v-model="draft.push_image" :color="ACCENT" hide-details density="compact" />
           </div>
         </div>
         <div class="wr-form-grid">
@@ -527,7 +539,7 @@ onMounted(() => {
             <span>{{ testing ? '发送中…' : '发送测试推送' }}</span>
           </button>
           <span class="wr-field-hint">
-            立即向当前管理员发送一条所选周期的报告（取第一个已选周期，未选时按周报）
+            立即向当前管理员发送一条所选周期的报告（取第一个已选周期，未选时按周报）；开启长图时会一并发送报告图片
           </span>
         </div>
       </section>
