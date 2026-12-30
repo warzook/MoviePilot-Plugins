@@ -12,6 +12,7 @@ const props = defineProps({
   showSwitch: { type: Boolean, default: true },
   showClose: { type: Boolean, default: false },
   navKey: { type: String, default: 'main' },
+  layout: { type: String, default: 'dialog' },
 })
 
 const emit = defineEmits(['action', 'close', 'switch', 'layout'])
@@ -423,7 +424,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="wr-shell" :class="{ 'wr-dark': host.isDark.value }">
+  <div class="wr-shell" :class="{ 'wr-dark': host.isDark.value, 'wr-shell--sidebar': layout === 'sidebar' }">
     <div v-if="loading && overview" class="wr-progress" aria-hidden="true"></div>
 
     <!-- 不用 <header>：App 原生壳会把页面 header 里的按钮全部投影成系统顶栏动作 -->
@@ -569,7 +570,7 @@ onBeforeUnmount(() => {
       </section>
 
       <section class="wr-grid">
-        <article class="wr-card wr-span-8">
+        <article class="wr-card wr-span-8 wr-card--trend">
           <div class="wr-card-head">
             <div>
               <h3>{{ trendTitle }}</h3>
@@ -645,7 +646,7 @@ onBeforeUnmount(() => {
           </div>
         </article>
 
-        <article class="wr-card wr-span-4">
+        <article class="wr-card wr-span-4 wr-card--types">
           <div class="wr-card-head">
             <div>
               <h3>内容类型分布</h3>
@@ -684,7 +685,7 @@ onBeforeUnmount(() => {
           <div v-else class="wr-empty">暂无类型数据</div>
         </article>
 
-        <article class="wr-card wr-span-8">
+        <article class="wr-card wr-span-8 wr-card--heat">
           <div class="wr-card-head">
             <div>
               <h3>观看时段热力图</h3>
@@ -747,7 +748,7 @@ onBeforeUnmount(() => {
           </div>
         </article>
 
-        <article class="wr-card wr-span-4">
+        <article class="wr-card wr-span-4 wr-card--users">
           <div class="wr-card-head">
             <div>
               <h3>用户排行</h3>
@@ -777,7 +778,7 @@ onBeforeUnmount(() => {
           </div>
         </article>
 
-        <article class="wr-card wr-span-12">
+        <article class="wr-card wr-span-12 wr-card--top">
           <div class="wr-card-head">
             <div>
               <h3>Top 榜单</h3>
@@ -881,6 +882,12 @@ onBeforeUnmount(() => {
 .wr-shell *::before,
 .wr-shell *::after {
   box-sizing: border-box;
+}
+/* 侧栏全页模式：铺满宿主内容区，去掉弹窗式的居中限宽与圆角 */
+.wr-shell--sidebar {
+  min-height: 100%;
+  border-radius: 0;
+  padding: 22px clamp(18px, 2.6vw, 40px) 44px;
 }
 
 .wr-progress {
@@ -1543,6 +1550,9 @@ onBeforeUnmount(() => {
   .wr-shell {
     padding: 16px 14px 32px;
   }
+  .wr-shell--sidebar {
+    padding: 14px 12px 32px;
+  }
   .wr-hero-title h1 {
     font-size: 22px;
   }
@@ -1566,6 +1576,65 @@ onBeforeUnmount(() => {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+/* 侧栏全页 + 宽屏：重新排布为 6/3/3 与 6/6 两行，避免图表被拉得过宽过高 */
+@media (min-width: 1600px) {
+  .wr-shell--sidebar .wr-hero {
+    margin-bottom: 22px;
+  }
+  .wr-shell--sidebar .wr-kpis {
+    gap: 16px;
+  }
+  .wr-shell--sidebar .wr-kpi {
+    padding: 18px 20px 16px;
+  }
+  .wr-shell--sidebar .wr-kpi-value strong {
+    font-size: 30px;
+  }
+  .wr-shell--sidebar .wr-grid {
+    gap: 18px;
+  }
+  .wr-shell--sidebar .wr-card {
+    padding: 20px 22px 18px;
+  }
+  .wr-shell--sidebar .wr-card--trend {
+    grid-column: 1 / span 6;
+    grid-row: 1;
+  }
+  .wr-shell--sidebar .wr-card--types {
+    grid-column: 7 / span 3;
+    grid-row: 1;
+  }
+  .wr-shell--sidebar .wr-card--users {
+    grid-column: 10 / span 3;
+    grid-row: 1;
+  }
+  .wr-shell--sidebar .wr-card--heat {
+    grid-column: 1 / span 6;
+    grid-row: 2;
+  }
+  .wr-shell--sidebar .wr-card--top {
+    grid-column: 7 / span 6;
+    grid-row: 2;
+  }
+  .wr-shell--sidebar .wr-card--types .wr-donut-wrap {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+  .wr-shell--sidebar .wr-card--types .wr-donut-wrap svg {
+    align-self: center;
+  }
+  .wr-shell--sidebar .wr-card--users .wr-user-list {
+    max-height: 296px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .wr-shell--sidebar .wr-card--heat .wr-chart {
+    display: flex;
+    align-items: center;
   }
 }
 </style>

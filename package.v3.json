@@ -94,7 +94,7 @@
     "name": "观影报告",
     "description": "按日 / 周 / 月 / 年与用户维度，用图表展示 Emby / Jellyfin 观影统计：观影时长、播放次数、观看条目、活跃天数、时段热力与电影剧集榜单。",
     "labels": "观影,报告,统计,图表,Emby,Jellyfin",
-    "version": "0.2.4",
+    "version": "0.2.5",
     "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
     "author": "warzook",
     "level": 1,
@@ -110,7 +110,8 @@
       "v0.2.1": "修复侧栏全页设置按钮不可用：侧栏页显示设置按钮，点击跳转到插件管理页并定位到本插件（App 原生壳走宿主导航桥接）。",
       "v0.2.2": "修复报告弹窗没有关闭按钮：ReportView 的 show_close / show_switch / settings_mode 改为驼峰 prop，与模板 kebab-case 传参正确匹配。",
       "v0.2.3": "侧栏全页隐藏设置按钮，仅保留统计与关闭入口。",
-      "v0.2.4": "暗色模式改为透明玻璃风格：根背景透明、卡片采用低透明度白色叠加与细描边，透出宿主玻璃背景。"
+      "v0.2.4": "暗色模式改为透明玻璃风格：根背景透明、卡片采用低透明度白色叠加与细描边，透出宿主玻璃背景。",
+      "v0.2.5": "侧栏全页改为全宽铺满并单独布局：去掉居中限宽与圆角，宽屏（≥1600px）重排为趋势/类型/用户与热力/Top 两行 6/3/3 与 6/6 网格。"
     }
   }
 }
