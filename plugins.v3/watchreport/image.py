@@ -1,9 +1,11 @@
 """
-观影报告推送长图（方案 B）的渲染与数据组装。
+观影报告推送图片的渲染与数据组装。
 
-用 Pillow 把整份观影报告画成一张 1080 宽的竖版 JPG：
-头部（标题 / 周期 / 用户 / 导语）→ 4 项 KPI → 观影趋势柱状图 →
-电影 / 剧集 Top 3 海报 → 内容类型环形图 + 7×24 时段热力图 → 偏好摘要 → 页脚。
+- 完整长图（方案 B）：1080 宽竖版 JPG，头部（标题 / 周期 / 用户 / 导语）→
+  4 项 KPI → 观影趋势柱状图 → 电影 / 剧集 Top 3 海报 → 内容类型环形图 +
+  7×24 时段热力图 → 偏好摘要 → 页脚。
+- 精简推送图：1200×675 横版 JPG，只保留标题、导语、Top 3 海报与核心 KPI，
+  重点突出观影 Top 3，适合作为推送首图。
 
 只负责渲染与纯数据组装，不访问网络与宿主运行时，便于单元测试。
 """
@@ -49,6 +51,9 @@ RANK_GAP = 30
 RANK_PITCH = 431
 DONUT_W = 348
 FOOTER_H = 70
+COMPACT_W = 1200
+COMPACT_H = 675
+COMPACT_PAD = 56
 
 ACCENT = (0, 200, 200)
 ACCENT_BRIGHT = (75, 227, 193)
@@ -379,6 +384,16 @@ def build_report_image_data(
         prefs=_image_prefs(normalized, types, heatmap, trend),
         footer_link=_footer_text(footer_link),
     )
+
+
+def _truncate_text(text: str, font: Any, max_width: float) -> str:
+    """文本超出最大宽度时截断并补省略号。"""
+    if font.getlength(text) <= max_width:
+        return text
+    suffix = "…"
+    while text and font.getlength(text + suffix) > max_width:
+        text = text[:-1]
+    return f"{text}{suffix}" if text else ""
 
 
 class ReportImageRenderer:
@@ -950,6 +965,191 @@ class ReportImageRenderer:
         self.draw_footer(draw, plan["foot_y"])
         base.alpha_composite(content)
         return base.convert("RGB")
+
+
+class CompactImageRenderer(ReportImageRenderer):
+    """把 ReportImageData 画成一张 1200×675 的横版精简推送图（突出 Top 3 海报）。"""
+
+    def compact_top(self) -> Tuple[List[Dict[str, Any]], str]:
+        """合并电影 / 剧集榜单，按观看时长取 Top 3，并返回实际出现的类型文案。"""
+        rows: List[Tuple[str, Dict[str, Any]]] = []
+        for label, items in (("电影", self.data.movies), ("剧集", self.data.tvs)):
+            for item in items or []:
+                if item.get("title"):
+                    rows.append((label, item))
+        rows.sort(
+            key=lambda pair: (
+                _to_int(pair[1].get("duration")),
+                _to_int(pair[1].get("plays")),
+            ),
+            reverse=True,
+        )
+        chosen = rows[:3]
+        labels: List[str] = []
+        for label, _ in chosen:
+            if label not in labels:
+                labels.append(label)
+        return [item for _, item in chosen], " · ".join(labels)
+
+    def _chip(self, draw, x: int, y: int, text: str, size: int = 14, height: int = 30, pad_x: int = 13) -> int:
+        """绘制胶囊标签并返回其宽度。"""
+        font = self.font(size, 600)
+        width = int(font.getlength(text) + pad_x * 2)
+        draw.rounded_rectangle(
+            [x, y, x + width, y + height],
+            radius=height / 2,
+            fill=_rgba((255, 255, 255), 24),
+            outline=_rgba((255, 255, 255), 46),
+            width=1,
+        )
+        box = draw.textbbox((0, 0), text, font=font)
+        draw.text(
+            (
+                int(x + pad_x - box[0]),
+                int(y + height / 2 - (box[3] - box[1]) / 2 - box[1]),
+            ),
+            text,
+            font=font,
+            fill=_rgba(TEXT, 245),
+        )
+        return width
+
+    def _compact_section_title(self, draw, x: int, y: int, title: str, sub: str, width: int) -> None:
+        """精简图的区块标题：强调条 + 标题 + 右侧类型副标题。"""
+        draw.rounded_rectangle([x, y + 4, x + 4, y + 24], radius=2, fill=_rgba(ACCENT, 255))
+        draw.text((x + 14, y), title, font=self.font(21, 600), fill=TEXT)
+        if sub:
+            sub_font = self.font(13)
+            draw.text(
+                (x + width - sub_font.getlength(sub), y + 7),
+                sub,
+                font=sub_font,
+                fill=_rgba(TEXT, 120),
+            )
+
+    def render(self):
+        """渲染横版精简推送图并返回 PIL Image。"""
+        if Image is None:
+            raise RuntimeError("缺少 Pillow，无法渲染观影报告图片")
+        if not self.font_path.exists():
+            raise RuntimeError(f"缺少报告字体文件：{self.font_path}")
+
+        width, height, px = COMPACT_W, COMPACT_H, COMPACT_PAD
+        canvas = _vertical_gradient((width, height), (11, 18, 26), (13, 32, 40)).convert("RGBA")
+        _add_glow(canvas, (width * 0.12, -height * 0.1), width * 0.34, ACCENT, 46)
+        _add_glow(canvas, (width * 0.95, height * 1.02), width * 0.3, (79, 168, 255), 30)
+
+        top_items, top_label = self.compact_top()
+
+        # 三张竖版海报（260×390），Top 1 加强调细描边
+        pw, ph, gap, py = 260, 390, 34, 204
+        if top_items:
+            total = len(top_items) * pw + (len(top_items) - 1) * gap
+            gx = (width - total) // 2
+            for index, item in enumerate(top_items):
+                art = self.draw_poster(item, index + 1, pw, ph)
+                if index == 0:
+                    ring = self.overlay((pw, ph))
+                    ImageDraw.Draw(ring).rounded_rectangle(
+                        [0, 0, pw - 1, ph - 1],
+                        radius=16,
+                        outline=_rgba(ACCENT, 150),
+                        width=2,
+                    )
+                    art.alpha_composite(ring)
+                canvas.paste(art, (gx + index * (pw + gap), py), _round_mask((pw, ph), 16))
+
+        layer = self.overlay((width, height))
+        draw = ImageDraw.Draw(layer)
+
+        # 品牌行
+        draw.ellipse([px, 39, px + 10, 49], fill=_rgba(ACCENT, 255))
+        draw.text((px + 18, 34), "MoviePilot · 观影报告", font=self.font(14, 500), fill=_rgba(TEXT, 190))
+        if self.data.generated_at:
+            gen_font = self.font(13)
+            draw.text(
+                (width - px - gen_font.getlength(self.data.generated_at), 35),
+                self.data.generated_at,
+                font=gen_font,
+                fill=_rgba(TEXT, 115),
+            )
+
+        # 标题 + 周期 + 用户胶囊
+        title_font = self.font(46, 700)
+        draw.text((px, 54), self.data.title, font=title_font, fill=TEXT)
+        title_w = title_font.getlength(self.data.title)
+        meta_font = self.font(20)
+        meta_x = int(px + title_w + 26)
+        draw.text((meta_x, 74), self.data.range_text, font=meta_font, fill=_rgba(TEXT, 190))
+        chip_x = meta_x + int(meta_font.getlength(self.data.range_text)) + 18
+        if self.data.viewer:
+            chip_font = self.font(14, 600)
+            viewer = _truncate_text(self.data.viewer, chip_font, max(60, width - px - chip_x - 26))
+            self._chip(draw, chip_x, 68, viewer, size=14, height=30)
+
+        # 导语
+        if self.data.lead:
+            lead_font = self.font(self.fit_size(self.data.lead, width - px * 2, 17, 400, 13))
+            draw.text((px, 122), self.data.lead, font=lead_font, fill=_rgba(TEXT, 205))
+
+        # Top 3 标题
+        prefix = SECTION_PREFIX.get(self.data.period, "本周")
+        self._compact_section_title(
+            draw, px, 164, f"{prefix} Top 3", top_label, width - px * 2
+        )
+
+        if not top_items:
+            empty_font = self.font(16)
+            text = "暂无观看榜单"
+            draw.text(
+                (
+                    width / 2 - empty_font.getlength(text) / 2,
+                    py + ph / 2 - 10,
+                ),
+                text,
+                font=empty_font,
+                fill=_rgba(TEXT, 130),
+            )
+
+        # 底部：精简 KPI + 链接
+        fy = 620
+        x = px
+        short_kpis = list(self.data.kpis or [])[:3]
+        for index, card in enumerate(short_kpis):
+            label_font = self.font(12)
+            label = str(card.get("label") or "")
+            draw.text((x, fy + 6), label, font=label_font, fill=_rgba(TEXT, 130))
+            x += int(label_font.getlength(label)) + 8
+            value_font = self.font(17, 600)
+            value = str(card.get("value") or "—")
+            draw.text((x, fy + 1), value, font=value_font, fill=TEXT)
+            x += int(value_font.getlength(value)) + 22
+            if index != len(short_kpis) - 1:
+                draw.line(
+                    [(x - 11, fy + 7), (x - 11, fy + 21)],
+                    fill=_rgba((255, 255, 255), 30),
+                    width=1,
+                )
+        if self.data.footer_link:
+            foot_font = self.font(13)
+            draw.text(
+                (width - px - foot_font.getlength(self.data.footer_link), fy + 4),
+                self.data.footer_link,
+                font=foot_font,
+                fill=_rgba(TEXT, 130),
+            )
+
+        canvas.alpha_composite(layer)
+        return canvas.convert("RGB")
+
+
+def render_compact_image(data: ReportImageData, font_path: Optional[Path] = None) -> bytes:
+    """渲染 1200×675 横版精简推送图并编码为 JPEG 字节。"""
+    renderer = CompactImageRenderer(data, font_path=font_path)
+    image = renderer.render()
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=90, optimize=True, progressive=True)
+    return buffer.getvalue()
 
 
 def render_report_image(data: ReportImageData, font_path: Optional[Path] = None) -> bytes:

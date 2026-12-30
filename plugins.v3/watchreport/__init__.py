@@ -135,7 +135,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.4.3"
+    plugin_version = "0.5.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -154,6 +154,7 @@ class WatchReport(_PluginBase):
     _push_periods: List[str] = []
     _push_hour: int = _DEFAULT_PUSH_HOUR
     _push_image: bool = True
+    _push_compact: bool = False
 
     def __init__(self) -> None:
         """初始化缓存与线程安全锁。"""
@@ -191,6 +192,7 @@ class WatchReport(_PluginBase):
         self._push_periods = []
         self._push_hour = _DEFAULT_PUSH_HOUR
         self._push_image = True
+        self._push_compact = False
         if not config:
             return
         self._enabled = bool(config.get("enabled"))
@@ -209,6 +211,7 @@ class WatchReport(_PluginBase):
             config.get("push_hour"), _DEFAULT_PUSH_HOUR
         )
         self._push_image = bool(config.get("push_image", True))
+        self._push_compact = bool(config.get("push_compact", False))
 
     def get_state(self) -> bool:
         """返回插件是否启用。"""
@@ -240,6 +243,7 @@ class WatchReport(_PluginBase):
                 "push_periods": ["week"],
                 "push_hour": _DEFAULT_PUSH_HOUR,
                 "push_image": True,
+                "push_compact": False,
             },
         )
 
@@ -1185,9 +1189,10 @@ class WatchReport(_PluginBase):
             headers={"Cache-Control": "public, max-age=3600"},
         )
 
-    def _image_digest(self, data: Any, posters: Dict[str, bytes]) -> str:
-        """按展示数据与海报内容生成缓存摘要，避免重复渲染。"""
+    def _image_digest(self, data: Any, posters: Dict[str, bytes], style: str = "full") -> str:
+        """按展示数据、图片样式与海报内容生成缓存摘要，避免重复渲染。"""
         payload = {
+            "style": str(style or "full"),
             "period": data.period,
             "title": data.title,
             "range_text": data.range_text,
@@ -1229,14 +1234,22 @@ class WatchReport(_PluginBase):
         overview: Dict[str, Any],
         ranking: Dict[str, List[Dict[str, Any]]],
         link: str,
+        compact: bool = False,
     ) -> str:
-        """渲染并发布推送长图，返回匿名访问地址；失败或无外网域名时返回空串。"""
+        """渲染并发布推送图片，返回匿名访问地址；失败或无外网域名时返回空串。
+
+        :param compact: 为 True 时渲染 1200×675 横版精简图，否则渲染完整竖版长图
+        """
         if not self._public_base():
             return ""
         try:
-            from .image import build_report_image_data, render_report_image
+            from .image import (
+                build_report_image_data,
+                render_compact_image,
+                render_report_image,
+            )
         except Exception as exc:
-            logger.warn(f"观影报告长图模块不可用：{exc}")
+            logger.warn(f"观影报告图片模块不可用：{exc}")
             return ""
 
         posters: Dict[str, bytes] = {}
@@ -1269,16 +1282,19 @@ class WatchReport(_PluginBase):
                 footer_link=link,
                 top_limit=DEFAULT_TOP_LIMIT,
             )
-            digest = self._image_digest(data, posters)
+            style = "compact" if compact else "full"
+            digest = self._image_digest(data, posters, style=style)
             directory = self._image_dir()
             path = directory / f"{digest}.jpg"
             if path.exists():
                 content = path.read_bytes()
+            elif compact:
+                content = render_compact_image(data)
             else:
                 content = render_report_image(data)
             return self._publish_image(content, digest)
         except Exception as exc:
-            logger.warn(f"观影报告长图生成失败：{exc}")
+            logger.warn(f"观影报告图片生成失败：{exc}")
             return ""
 
     def _send_push_for(
@@ -1325,7 +1341,14 @@ class WatchReport(_PluginBase):
         image_url = ""
         if self._push_image:
             image_url = self._build_report_image(
-                period, rng, client, viewer_name, overview, ranking, link
+                period,
+                rng,
+                client,
+                viewer_name,
+                overview,
+                ranking,
+                link,
+                compact=self._push_compact,
             )
         if image_url:
             # 方案 B：长图承载完整信息，消息只保留标题、一句导语与链接

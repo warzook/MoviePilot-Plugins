@@ -29,6 +29,7 @@ const DEFAULTS = {
   push_periods: ['week'],
   push_hour: 9,
   push_image: true,
+  push_compact: false,
 }
 
 const PERIODS = [
@@ -101,6 +102,7 @@ function hydrate(config) {
   const pushHour = Number(merged.push_hour)
   draft.push_hour = Number.isFinite(pushHour) && pushHour >= 0 && pushHour <= 23 ? Math.trunc(pushHour) : 9
   draft.push_image = merged.push_image !== false
+  draft.push_compact = merged.push_compact === true
 }
 
 hydrate(props.initialConfig)
@@ -234,6 +236,7 @@ function handleSave() {
     push_periods: [...draft.push_periods],
     push_hour: Number.isFinite(Number(draft.push_hour)) ? Math.trunc(Number(draft.push_hour)) : 9,
     push_image: Boolean(draft.push_image),
+    push_compact: Boolean(draft.push_compact),
   }
   emit('save', complete)
 }
@@ -472,7 +475,7 @@ onMounted(() => {
       <section class="wr-card">
         <div class="wr-section-head">
           <h2 class="wr-section-title">报告推送</h2>
-          <p class="wr-section-desc">定时把观影总结推送为一张完整的报告长图（文字推送作为降级回退）</p>
+          <p class="wr-section-desc">定时把观影总结推送为报告图片（文字推送作为降级回退）</p>
         </div>
         <div class="wr-options">
           <div class="wr-option">
@@ -490,6 +493,21 @@ onMounted(() => {
               </div>
             </div>
             <VSwitch v-model="draft.push_image" :color="ACCENT" hide-details density="compact" />
+          </div>
+          <div class="wr-option">
+            <div class="wr-option-text">
+              <div class="wr-option-label">精简推送图（横版）</div>
+              <div class="wr-option-hint">
+                改发 1200×675 横版精简图：只保留标题、导语、Top 3 海报与核心指标，重点突出观影 Top 3；关闭时发送完整报告长图（需先开启「附带完整报告长图」）
+              </div>
+            </div>
+            <VSwitch
+              v-model="draft.push_compact"
+              :color="ACCENT"
+              :disabled="!draft.push_image"
+              hide-details
+              density="compact"
+            />
           </div>
         </div>
         <div class="wr-form-grid">
@@ -539,7 +557,7 @@ onMounted(() => {
             <span>{{ testing ? '发送中…' : '发送测试推送' }}</span>
           </button>
           <span class="wr-field-hint">
-            立即向当前管理员发送一条所选周期的报告（取第一个已选周期，未选时按周报）；开启长图时会一并发送报告图片
+            立即向当前管理员发送一条所选周期的报告（取第一个已选周期，未选时按周报）；开启长图时会一并发送报告图片（开启精简推送图时发送横版精简图）
           </span>
         </div>
       </section>

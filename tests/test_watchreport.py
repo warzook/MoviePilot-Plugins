@@ -106,6 +106,7 @@ def _make_plugin(handler=None, **overrides):
     plugin._folders_cache = {}
     plugin._library_lock = mod.threading.Lock()
     plugin._push_image = True
+    plugin._push_compact = False
     plugin._image_tokens = {}
     plugin._image_lock = mod.threading.Lock()
     plugin._image_cleanup_at = 0.0
@@ -1246,6 +1247,36 @@ def test_poster_text_scrim_and_shadow():
     assert max(art.getpixel((12, 370))) < 80
 
 
+def test_compact_image_render():
+    """精简推送图：1200×675 横版 JPEG，合并电影/剧集取 Top 3，空榜单也能出图。"""
+    import io
+
+    from PIL import Image
+
+    img = _image_module()
+    data = _sample_image_data()
+    renderer = img.CompactImageRenderer(data)
+    top, label = renderer.compact_top()
+    assert [item["title"] for item in top] == ["繁花", "沙丘 2", "奥本海默"]
+    assert label == "剧集 · 电影"
+
+    content = img.render_compact_image(data)
+    assert content[:2] == b"\xff\xd8"
+    image = Image.open(io.BytesIO(content))
+    assert image.size == (1200, 675)
+    assert len(content) > 15 * 1024
+
+    # 只有剧集时副标题只显示剧集；榜单为空时退回占位提示
+    tv_only = _sample_image_data(ranking={"movies": [], "tvs": data.tvs}, posters={})
+    top_only, label_only = img.CompactImageRenderer(tv_only).compact_top()
+    assert [item["title"] for item in top_only] == ["繁花"]
+    assert label_only == "剧集"
+
+    empty = _sample_image_data(ranking={"movies": [], "tvs": []}, posters={})
+    empty_image = Image.open(io.BytesIO(img.render_compact_image(empty)))
+    assert empty_image.size == (1200, 675)
+
+
 def test_publish_image_and_anonymous_endpoint(tmp_path):
     """长图发布：写入数据目录并返回匿名 token 地址，端点校验 token 与过期时间。"""
     plugin = _make_plugin()
@@ -1293,6 +1324,10 @@ def test_publish_image_and_anonymous_endpoint(tmp_path):
 
 def test_send_push_with_report_image_and_fallback(tmp_path):
     """开启长图时发送图片消息（无 rich_content）；无外网域名时退回文字富文本。"""
+    import io
+
+    from PIL import Image
+
     plugin = _make_plugin(_push_handler)
     plugin._image_dir = lambda: tmp_path
     plugin._public_base = lambda: "https://mp.example.com"
@@ -1332,11 +1367,37 @@ def test_send_push_with_report_image_and_fallback(tmp_path):
     assert "image" not in sent[0]
     assert sent[0]["rich_content"].title.startswith("🎬 观影周报")
 
+    # 开启精简推送图：改为发送 1200×675 横版精简图，且与完整长图分别缓存
+    plugin._push_image = True
+    plugin._push_compact = True
+    sent.clear()
+    assert plugin._send_push_for("week", rng, client, connection, "u1", "张三", "warzook", "https://mp.example.com/#/plugins")
+    assert len(sent) == 1
+    assert sent[0]["image"].startswith("https://mp.example.com/api/v1/plugin/WatchReport/image/")
+    assert "rich_content" not in sent[0]
+    files = sorted(tmp_path.glob("*.jpg"))
+    assert len(files) == 2
+    sizes = {Image.open(io.BytesIO(path.read_bytes())).size for path in files}
+    assert (1200, 675) in sizes
+    assert any(width == 1080 for width, _ in sizes)
+
 
 def test_push_config_image_toggle():
-    """长图开关默认开启，可显式关闭。"""
+    """长图开关默认开启可显式关闭；精简推送图开关默认关闭可显式开启。"""
     plugin = _make_plugin()
     plugin.init_plugin({"enabled": True, "push_enabled": True, "push_periods": ["week"]})
     assert plugin._push_image is True
+    assert plugin._push_compact is False
     plugin.init_plugin({"enabled": True, "push_enabled": True, "push_periods": ["week"], "push_image": False})
     assert plugin._push_image is False
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "push_enabled": True,
+            "push_periods": ["week"],
+            "push_compact": True,
+        }
+    )
+    assert plugin._push_compact is True
+    form_defaults = plugin.get_form()[1]
+    assert form_defaults["push_compact"] is False
