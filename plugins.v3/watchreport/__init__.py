@@ -135,7 +135,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.4.0"
+    plugin_version = "0.4.1"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -1153,7 +1153,9 @@ class WatchReport(_PluginBase):
                 self._image_tokens[token] = (filename, now + _IMAGE_TOKEN_TTL)
             self._cleanup_images(directory, now)
             prefix = str(getattr(settings, "API_V1_STR", "/api/v1") or "/api/v1").rstrip("/")
-            return f"{base}{prefix}/plugin/{self._plugin_id()}/image/{token}.jpg"
+            # 地址不带图片后缀：部分反代会把 *.jpg/*.png 结尾的路径当静态资源拦截，
+            # 返回 nginx 404 导致通知渠道下载失败；api_image 同时兼容带与不带后缀。
+            return f"{base}{prefix}/plugin/{self._plugin_id()}/image/{token}"
         except Exception as exc:
             logger.warn(f"观影报告长图发布失败：{exc}")
             return ""

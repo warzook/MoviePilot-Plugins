@@ -84,6 +84,7 @@ MoviePilot V3 插件集合（自用）。
 - 使用 MoviePilot 系统设置中已配置的 Emby / Jellyfin 服务器地址与 API Key，插件不单独保存密钥。
 - 长图渲染依赖 Pillow（MoviePilot 已自带）与内置开源字体 **Noto Sans SC**（`plugins.v3/watchreport/res/NotoSansSC-VF.ttf`，SIL OFL 1.1，许可见同目录 `OFL.txt`，约 17MB）。
 - 长图通过匿名地址 `/image/{token}` 提供给通知渠道，需在 MoviePilot 系统设置中配置外网访问地址；仅内网可用时推送会自动降级为富文本消息。
+- 图片地址故意不带 `.jpg` 等后缀：部分反向代理（如 nginx）会把 `*.jpg` / `*.png` 结尾的 `/api/...` 路径当作静态资源拦截并返回 HTML 404，导致通知渠道下载图片失败；端点同时兼容带与不带后缀的旧地址。
 - 前端构建产物 `plugins.v3/watchreport/dist/assets/remoteEntry.js` 已随仓库提交，无需在容器内安装 Node.js。
 - 前端源码位于 `plugins.v3/watchreport/src/`，修改后重新构建：
 

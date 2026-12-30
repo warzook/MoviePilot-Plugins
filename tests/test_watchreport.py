@@ -1226,14 +1226,17 @@ def test_publish_image_and_anonymous_endpoint(tmp_path):
     content = b"\xff\xd8\xfffake-jpeg"
     url = plugin._publish_image(content, "abc123def456")
     assert url.startswith("https://mp.example.com/api/v1/plugin/WatchReport/image/")
-    assert url.endswith(".jpg")
-    token = url.rsplit("/", 1)[-1][:-4]
+    # 地址不能带图片后缀，避免被反代按静态资源规则拦截
+    assert not url.endswith((".jpg", ".png", ".webp"))
+    token = url.rsplit("/", 1)[-1]
     assert len(token) >= 16
     assert (tmp_path / "abc123def456.jpg").read_bytes() == content
 
-    response = plugin.api_image(token + ".jpg")
+    response = plugin.api_image(token)
     assert response.body == content
     assert response.media_type == "image/jpeg"
+    # 兼容历史带 .jpg 后缀的地址
+    assert plugin.api_image(token + ".jpg").body == content
 
     # 相同摘要复用同一文件
     url2 = plugin._publish_image(content, "abc123def456")
