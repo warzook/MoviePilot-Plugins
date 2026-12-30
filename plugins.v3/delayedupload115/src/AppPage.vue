@@ -1,8 +1,7 @@
 <script setup>
-import { usePluginHost } from './utils/host'
 import Page from './Page.vue'
 
-const props = defineProps({
+defineProps({
   api: { type: Object, default: null },
   hostSdk: { type: Object, default: null },
   nativeHost: { type: Object, default: null },
@@ -10,19 +9,11 @@ const props = defineProps({
   sourcePluginId: { type: String, default: '' },
   navKey: { type: String, default: 'main' },
 })
-
-const host = usePluginHost(props)
 </script>
 
 <template>
-  <div
-    class="du-app-page"
-    :class="{ 'du-app-page--native': host.isAppRuntime.value }"
-  >
-    <div
-      class="du-app-panel"
-      :class="{ 'du-app-panel--dark': host.isDark.value }"
-    >
+  <div class="du-app-page">
+    <div class="du-app-panel">
       <Page
         :api="api"
         :host-sdk="hostSdk"
@@ -46,17 +37,10 @@ const host = usePluginHost(props)
   padding: 0;
 }
 
+/* 透明玻璃：面板本身不铺底色，透出宿主的玻璃背景，只由卡片提供半透明层 */
 .du-app-panel {
   width: 100%;
   min-height: 100%;
-  background: linear-gradient(180deg, #f0fcfc 0%, #e3f6f6 100%);
-}
-
-.du-app-panel--dark {
-  background: #0b1a1a;
-}
-
-.du-app-page--native .du-app-panel {
   background: transparent;
 }
 </style>
