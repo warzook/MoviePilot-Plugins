@@ -159,8 +159,11 @@ class TraktStore:
                 minutes = _to_int(found)
                 if minutes > 0:
                     conn.execute(
-                        "INSERT OR REPLACE INTO trakt_meta_cache(cache_key, runtime_minutes, poster_path, fetched_at) "
-                        "VALUES (?, ?, NULL, ?)",
+                        "INSERT INTO trakt_meta_cache(cache_key, runtime_minutes, poster_path, fetched_at) "
+                        "VALUES (?, ?, NULL, ?) "
+                        "ON CONFLICT(cache_key) DO UPDATE SET "
+                        "runtime_minutes = excluded.runtime_minutes, "
+                        "fetched_at = excluded.fetched_at",
                         (cache_key, minutes, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
                     )
                     return minutes, "nominal_library"
@@ -354,11 +357,15 @@ class TraktStore:
         return str(row["max_at"] or "") if row else ""
 
     def set_meta_cache(self, cache_key: str, *, runtime_minutes: Optional[int] = None, poster_path: Optional[str] = None) -> None:
-        """缓存条目片长或海报路径，供时长估算与海报回退使用。"""
+        """缓存条目片长或海报路径；只更新非空字段，避免互相覆盖。"""
         with self._lock, self._connection() as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO trakt_meta_cache(cache_key, runtime_minutes, poster_path, fetched_at) "
-                "VALUES (?, ?, ?, ?)",
+                "INSERT INTO trakt_meta_cache(cache_key, runtime_minutes, poster_path, fetched_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET "
+                "runtime_minutes = COALESCE(excluded.runtime_minutes, trakt_meta_cache.runtime_minutes), "
+                "poster_path = COALESCE(excluded.poster_path, trakt_meta_cache.poster_path), "
+                "fetched_at = excluded.fetched_at",
                 (
                     cache_key,
                     runtime_minutes,
@@ -366,6 +373,25 @@ class TraktStore:
                     datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 ),
             )
+
+    def get_poster_path(self, cache_key: str) -> Optional[str]:
+        """读取已缓存的 TMDB 海报路径，命中后无需再查详情接口。"""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT poster_path FROM trakt_meta_cache WHERE cache_key = ?",
+                (str(cache_key),),
+            ).fetchone()
+        return str(row["poster_path"]) if row and row["poster_path"] else None
+
+    def get_runtime_minutes(self, cache_key: str) -> Optional[int]:
+        """读取已缓存的标称片长（分钟）。"""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT runtime_minutes FROM trakt_meta_cache WHERE cache_key = ?",
+                (str(cache_key),),
+            ).fetchone()
+        minutes = _to_int(row["runtime_minutes"]) if row else 0
+        return minutes if minutes > 0 else None
 
     def get_title_cache(self, cache_key: str) -> Optional[str]:
         """读取已缓存的中文标题。"""

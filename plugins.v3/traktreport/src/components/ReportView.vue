@@ -43,6 +43,7 @@ const selectedUser = ref('all')
 const posters = reactive({})
 
 let posterUrls = []
+let postersAlive = true
 let loadToken = 0
 let initialized = false
 
@@ -325,6 +326,8 @@ function clearPosters() {
   Object.keys(posters).forEach(key => delete posters[key])
 }
 
+const POSTER_CONCURRENCY = 6
+
 async function loadPosters(items) {
   const entries = new Map()
   for (const item of items || []) {
@@ -334,25 +337,36 @@ async function loadPosters(items) {
     const key = `${mediaType}:${id}`
     if (!entries.has(key)) entries.set(key, { id, mediaType })
   }
-  for (const [key, { id, mediaType }] of entries) {
-    if (posters[key] !== undefined) continue
-    try {
-      const blob = await host.apiGet('poster', {
-        params: { item_id: id, media_type: mediaType, v: '2' },
-        responseType: 'blob',
-        timeout: 20000,
-      })
-      if (blob instanceof Blob) {
-        const url = URL.createObjectURL(blob)
-        posterUrls.push(url)
-        posters[key] = url
-      } else {
+  const queue = [...entries.entries()].filter(([key]) => posters[key] === undefined)
+  if (!queue.length) return
+  const worker = async () => {
+    while (queue.length) {
+      if (!postersAlive) return
+      const [key, { id, mediaType }] = queue.shift()
+      try {
+        const blob = await host.apiGet('poster', {
+          params: { item_id: id, media_type: mediaType, v: '2' },
+          responseType: 'blob',
+          timeout: 20000,
+        })
+        if (!postersAlive) return
+        if (blob instanceof Blob) {
+          const url = URL.createObjectURL(blob)
+          posterUrls.push(url)
+          posters[key] = url
+        } else {
+          posters[key] = ''
+        }
+      } catch {
         posters[key] = ''
       }
-    } catch {
-      posters[key] = ''
     }
   }
+  const workers = Array.from(
+    { length: Math.min(POSTER_CONCURRENCY, queue.length) },
+    () => worker(),
+  )
+  await Promise.all(workers)
 }
 
 async function loadReport(options = {}) {
@@ -428,6 +442,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  postersAlive = false
   loadToken += 1
   clearPosters()
 })

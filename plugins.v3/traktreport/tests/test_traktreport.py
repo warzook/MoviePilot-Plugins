@@ -167,6 +167,16 @@ class TestTraktStore(unittest.TestCase):
         self.assertEqual(loaded[0]["duration_source"], "nominal_default")
         self.assertEqual(loaded[0]["ItemType"], "Episode")
 
+    def test_meta_cache_keeps_runtime_and_poster_path(self):
+        self.store.set_meta_cache("movie:550", runtime_minutes=139)
+        self.store.set_meta_cache("movie:550", poster_path="/poster.jpg")
+        self.assertEqual(self.store.get_poster_path("movie:550"), "/poster.jpg")
+        self.assertEqual(self.store.get_runtime_minutes("movie:550"), 139)
+        # 再次只更新片长时，不应清空已缓存的海报路径
+        self.store.set_meta_cache("movie:550", runtime_minutes=140)
+        self.assertEqual(self.store.get_poster_path("movie:550"), "/poster.jpg")
+        self.assertEqual(self.store.get_runtime_minutes("movie:550"), 140)
+
     def test_incremental_sync_watermark_and_failure(self):
         seen_starts = []
 

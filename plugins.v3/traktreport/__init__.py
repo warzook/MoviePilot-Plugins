@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -69,6 +70,11 @@ _DEFAULT_PUSH_HOUR = 9
 _DEFAULT_BACKFILL_DAYS = 730
 _DEFAULT_SYNC_INTERVAL = 60
 _MAX_POSTER_CACHE = 120
+_PREWARM_POSTER_LIMIT = 10
+_PREWARM_RECENT_DAYS = 30
+_PREWARM_SLEEP_SECONDS = 0.15
+_POSTER_DISK_MAX = 600
+_POSTER_CACHE_CONTROL = "private, max-age=3600"
 _IMAGE_TOKEN_TTL = 3600
 _IMAGE_RETENTION = 7 * 86400
 _IMAGE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -97,7 +103,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.2"
+    plugin_version = "0.1.3"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -111,6 +117,7 @@ class TraktReport(_PluginBase):
     _default_movie_runtime: int = 120
     _default_episode_runtime: int = 45
     _localize_titles: bool = True
+    _prewarm_posters: bool = True
     _exclude_items: List[str] = []
     _default_period: str = "month"
     _week_start: int = 1
@@ -134,10 +141,15 @@ class TraktReport(_PluginBase):
         self._image_tokens: Dict[str, Tuple[str, float]] = {}
         self._image_cleanup_at: float = 0.0
         self._sync_lock = threading.RLock()
+        self._prewarm_lock = threading.Lock()
+        self._prewarm_stop = threading.Event()
+        self._prewarm_thread: Optional[threading.Thread] = None
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """读取并校验插件配置。"""
         self.stop_service()
+        self._prewarm_stop = threading.Event()
+        self._prewarm_thread = None
         self._enabled = False
         self._trakt_username = ""
         self._trakt_client_id = ""
@@ -146,6 +158,7 @@ class TraktReport(_PluginBase):
         self._default_movie_runtime = 120
         self._default_episode_runtime = 45
         self._localize_titles = True
+        self._prewarm_posters = True
         self._exclude_items = []
         self._default_period = "month"
         self._week_start = 1
@@ -175,6 +188,7 @@ class TraktReport(_PluginBase):
             config.get("default_episode_runtime"), 1, 300, 45
         )
         self._localize_titles = bool(config.get("localize_titles", True))
+        self._prewarm_posters = bool(config.get("prewarm_posters", True))
         raw_exclude = config.get("exclude_items") or ""
         if isinstance(raw_exclude, (list, tuple)):
             self._exclude_items = [str(item).strip() for item in raw_exclude if str(item).strip()]
@@ -193,6 +207,7 @@ class TraktReport(_PluginBase):
         self._push_hour = normalize_push_hour(config.get("push_hour"), _DEFAULT_PUSH_HOUR)
         self._push_image = bool(config.get("push_image", True))
         self._push_compact = bool(config.get("push_compact", False))
+        self._schedule_prewarm()
 
     def get_state(self) -> bool:
         """返回插件是否启用。"""
@@ -200,6 +215,7 @@ class TraktReport(_PluginBase):
 
     def stop_service(self) -> None:
         """停止服务并清空内存缓存。"""
+        self._prewarm_stop.set()
         self._clear_cache()
 
     @staticmethod
@@ -220,6 +236,7 @@ class TraktReport(_PluginBase):
                 "default_movie_runtime": 120,
                 "default_episode_runtime": 45,
                 "localize_titles": True,
+                "prewarm_posters": True,
                 "exclude_items": "",
                 "default_period": "month",
                 "week_start": 1,
@@ -387,6 +404,182 @@ class TraktReport(_PluginBase):
         with self._poster_lock:
             self._poster_cache.clear()
 
+    # ------------------------------------------------------------------ 海报缓存与预热
+
+    def _poster_dir(self) -> Path:
+        """海报磁盘缓存目录，跨重启复用，避免每次打开报告页重新拉 TMDB。"""
+        directory = self.get_data_path() / "posters"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory
+
+    def _poster_disk_path(self, cache_key: str) -> Path:
+        """按 movie:{id} / tv:{id} 命名空间落盘，电影与剧集同数字 ID 互不覆盖。"""
+        safe = re.sub(r"[^A-Za-z0-9_-]+", "_", str(cache_key or ""))
+        return self._poster_dir() / f"{safe}.jpg"
+
+    def _remember_poster(self, cache_key: str, content: bytes, content_type: str = "image/jpeg") -> None:
+        """写入内存 LRU 海报缓存。"""
+        with self._poster_lock:
+            self._poster_cache[cache_key] = (content, content_type)
+            self._poster_cache.move_to_end(cache_key)
+            while len(self._poster_cache) > _MAX_POSTER_CACHE:
+                self._poster_cache.popitem(last=False)
+
+    def _write_poster_disk(self, cache_key: str, content: bytes) -> None:
+        """原子写入海报磁盘缓存。"""
+        temp: Optional[Path] = None
+        try:
+            target = self._poster_disk_path(cache_key)
+            temp = target.with_name(f".{target.name}.{threading.get_ident()}.tmp")
+            temp.write_bytes(content)
+            os.replace(temp, target)
+        except OSError:
+            if temp is not None:
+                try:
+                    temp.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _prune_poster_disk(self, directory: Path) -> None:
+        """海报文件超出上限时按修改时间删除最旧的。"""
+        try:
+            files = sorted(directory.glob("*.jpg"), key=lambda item: item.stat().st_mtime)
+        except OSError:
+            return
+        for item in files[: max(0, len(files) - _POSTER_DISK_MAX)]:
+            try:
+                item.unlink()
+            except OSError:
+                continue
+
+    def _fetch_poster(
+        self, media_type: str, safe_id: str
+    ) -> Tuple[Optional[Tuple[bytes, str]], str]:
+        """按 movie/tv 命名空间读取海报：内存 → 磁盘 → TMDB 元数据与图片，成功即落盘。"""
+        cache_key = poster_cache_key(media_type, safe_id)
+        if not cache_key:
+            return None, "无效条目 ID"
+        with self._poster_lock:
+            cached = self._poster_cache.get(cache_key)
+            if cached:
+                self._poster_cache.move_to_end(cache_key)
+        if cached:
+            return cached, ""
+        try:
+            disk_path = self._poster_disk_path(cache_key)
+            if disk_path.is_file() and disk_path.stat().st_size > 0:
+                content = disk_path.read_bytes()
+                self._remember_poster(cache_key, content)
+                return (content, "image/jpeg"), ""
+        except OSError:
+            pass
+        store = self._store()
+        try:
+            poster_path = store.get_poster_path(cache_key)
+        except Exception:
+            poster_path = None
+        if not poster_path:
+            detail = self._tmdb_get(f"/{media_type}/{safe_id}")
+            poster_path = str((detail or {}).get("poster_path") or "")
+            if not poster_path:
+                return None, "海报不存在"
+            try:
+                store.set_meta_cache(cache_key, poster_path=poster_path)
+            except Exception:
+                pass
+        response = None
+        try:
+            from app.sdk.network import RequestUtils
+
+            response = RequestUtils(timeout=8.0).get_res(
+                url=f"https://image.tmdb.org/t/p/w342{poster_path}"
+            )
+            if response is None or response.status_code != 200:
+                return None, "海报获取失败"
+            content = response.content
+        except Exception:
+            return None, "海报获取失败"
+        finally:
+            if response is not None:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+        self._remember_poster(cache_key, content)
+        self._write_poster_disk(cache_key, content)
+        return (content, "image/jpeg"), ""
+
+    def _prewarm_candidates(self, limit: int = _PREWARM_POSTER_LIMIT) -> List[Tuple[str, str]]:
+        """汇总最近 30 天与默认周期榜单的 (media_type, tmdb_id)，作为海报预热清单。"""
+        rows = self._all_rows(self._exclude_items)
+        if not rows:
+            return []
+        now = datetime.now()
+        ranges: List[Tuple[datetime, datetime]] = [
+            (now - timedelta(days=_PREWARM_RECENT_DAYS), now + timedelta(days=1))
+        ]
+        try:
+            default_rng = resolve_range(
+                self._default_period, now=now, week_start=self._week_start
+            )
+            ranges.append((default_rng.start, default_rng.end))
+        except Exception:
+            pass
+        seen: set = set()
+        result: List[Tuple[str, str]] = []
+        for start, end in ranges:
+            ranked = decorate_ranking(aggregate_ranking(filter_rows(rows, start, end), limit))
+            for bucket, media_type in (("movies", "movie"), ("tvs", "tv")):
+                for item in ranked.get(bucket) or []:
+                    tmdb_id = str(item.get("poster_item_id") or "").strip()
+                    if not tmdb_id.isdigit():
+                        continue
+                    key = poster_cache_key(media_type, tmdb_id)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    result.append((media_type, tmdb_id))
+        return result
+
+    def _schedule_prewarm(self) -> None:
+        """后台预热常用榜单海报到磁盘缓存，避免报告页逐张等待 TMDB。"""
+        if not self._prewarm_posters:
+            return
+        if not self._enabled or not self._trakt_username or not self._trakt_client_id:
+            return
+        with self._prewarm_lock:
+            if self._prewarm_thread is not None and self._prewarm_thread.is_alive():
+                return
+            self._prewarm_stop = threading.Event()
+            stop_event = self._prewarm_stop
+            thread = threading.Thread(
+                target=self._run_prewarm,
+                args=(stop_event,),
+                name="TraktReportPrewarm",
+                daemon=True,
+            )
+            self._prewarm_thread = thread
+            thread.start()
+
+    def _run_prewarm(self, stop_event: threading.Event) -> None:
+        """按预热清单串行拉取海报并落盘，可被 stop_service 提前中止。"""
+        try:
+            candidates = self._prewarm_candidates()
+        except Exception:
+            return
+        for media_type, tmdb_id in candidates:
+            if stop_event.is_set():
+                return
+            try:
+                self._fetch_poster(media_type, tmdb_id)
+            except Exception:
+                pass
+            if stop_event.wait(_PREWARM_SLEEP_SECONDS):
+                return
+        try:
+            self._prune_poster_disk(self._poster_dir())
+        except Exception:
+            pass
+
     def _cache_get(self, key: Tuple[Any, ...]) -> Optional[Any]:
         """读取未过期的内存缓存。"""
         now = time.time()
@@ -503,6 +696,7 @@ class TraktReport(_PluginBase):
             )
             if result.get("ok"):
                 self._clear_cache()
+                self._schedule_prewarm()
             return result
 
     def _import_zip_bytes(self, data: Any) -> Dict[str, Any]:
@@ -522,6 +716,7 @@ class TraktReport(_PluginBase):
                 backfill_done=True,
             )
         self._clear_cache()
+        self._schedule_prewarm()
         return {"ok": True, "inserted": inserted, "total": len(rows), "last_watched_at": max_at}
 
     def _all_rows(self, exclude_items: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
@@ -622,6 +817,7 @@ class TraktReport(_PluginBase):
     ) -> Dict[str, Any]:
         """返回指定周期概览与趋势。"""
         self._resolve_identity(token)
+        self._schedule_prewarm()
         rng = resolve_range(
             period or self._default_period,
             date or self._today().strftime("%Y-%m-%d"),
@@ -695,50 +891,14 @@ class TraktReport(_PluginBase):
         if not safe_id.isdigit():
             raise HTTPException(status_code=404, detail="无效条目 ID")
         preferred = "tv" if str(media_type or "").strip().lower() in ("tv", "episode", "show") else "movie"
-        cache_key = poster_cache_key(preferred, safe_id)
-        with self._poster_lock:
-            cached = self._poster_cache.get(cache_key)
-            if cached:
-                self._poster_cache.move_to_end(cache_key)
-        if cached:
-            content, content_type = cached
-            return FastAPIResponse(
-                content=content,
-                media_type=content_type,
-                headers={"Cache-Control": "private, max-age=3600"},
-            )
-        detail = self._tmdb_get(f"/{preferred}/{safe_id}")
-        poster_path = str((detail or {}).get("poster_path") or "")
-        if not poster_path:
-            raise HTTPException(status_code=404, detail="海报不存在")
-        try:
-            from app.sdk.network import RequestUtils
-
-            response = None
-            response = RequestUtils(timeout=8.0).get_res(
-                url=f"https://image.tmdb.org/t/p/w342{poster_path}"
-            )
-            if response is None or response.status_code != 200:
-                raise HTTPException(status_code=404, detail="海报获取失败")
-            content = response.content
-            content_type = "image/jpeg"
-        except HTTPException:
-            raise
-        except Exception:
-            raise HTTPException(status_code=404, detail="海报获取失败")
-        finally:
-            if response is not None:
-                close = getattr(response, "close", None)
-                if callable(close):
-                    close()
-        with self._poster_lock:
-            self._poster_cache[cache_key] = (content, content_type)
-            while len(self._poster_cache) > _MAX_POSTER_CACHE:
-                self._poster_cache.popitem(last=False)
+        result, error = self._fetch_poster(preferred, safe_id)
+        if not result:
+            raise HTTPException(status_code=404, detail=error or "海报不存在")
+        content, content_type = result
         return FastAPIResponse(
             content=content,
             media_type=content_type,
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers={"Cache-Control": _POSTER_CACHE_CONTROL},
         )
 
     def api_refresh(
@@ -940,26 +1100,9 @@ class TraktReport(_PluginBase):
             poster_key = poster_cache_key(media_type, poster_id)
             if poster_key in posters:
                 continue
-            detail = self._tmdb_get(f"/{media_type}/{poster_id}")
-            path = str((detail or {}).get("poster_path") or "")
-            if not path:
-                continue
-            try:
-                from app.sdk.network import RequestUtils
-
-                response = None
-                response = RequestUtils(timeout=8.0).get_res(
-                    url=f"https://image.tmdb.org/t/p/w342{path}"
-                )
-                if response is not None and response.status_code == 200:
-                    posters[poster_key] = response.content
-            except Exception:
-                continue
-            finally:
-                if response is not None:
-                    close = getattr(response, "close", None)
-                    if callable(close):
-                        close()
+            result, _ = self._fetch_poster(media_type, poster_id)
+            if result:
+                posters[poster_key] = result[0]
         try:
             data = build_report_image_data(
                 period,

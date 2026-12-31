@@ -25,6 +25,7 @@ const DEFAULTS = {
   default_movie_runtime: 120,
   default_episode_runtime: 45,
   localize_titles: true,
+  prewarm_posters: true,
   exclude_items: '',
   default_period: 'month',
   week_start: 1,
@@ -90,6 +91,7 @@ function hydrate(config) {
   draft.default_movie_runtime = Math.min(600, Math.max(1, Number(merged.default_movie_runtime ?? 120) || 120))
   draft.default_episode_runtime = Math.min(300, Math.max(1, Number(merged.default_episode_runtime ?? 45) || 45))
   draft.localize_titles = merged.localize_titles !== false
+  draft.prewarm_posters = merged.prewarm_posters !== false
   draft.exclude_items = String(merged.exclude_items ?? '')
   draft.default_period = PERIODS.some(item => item.value === merged.default_period)
     ? merged.default_period
@@ -231,6 +233,7 @@ function handleSave() {
     default_movie_runtime: Math.trunc(Number(draft.default_movie_runtime) || 120),
     default_episode_runtime: Math.trunc(Number(draft.default_episode_runtime) || 45),
     localize_titles: Boolean(draft.localize_titles),
+    prewarm_posters: Boolean(draft.prewarm_posters),
     exclude_items: String(draft.exclude_items || '').trim(),
     default_period: draft.default_period,
     week_start: draft.week_start,
@@ -463,6 +466,13 @@ onMounted(() => {
             <div class="wr-option-hint">同步与导入时按 TMDB 简体中文补全 Trakt 英文标题，查不到中文时保留原名；已入库记录可用上方「补全中文片名」回填</div>
           </div>
           <VSwitch v-model="draft.localize_titles" :color="ACCENT" hide-details density="compact" />
+        </div>
+        <div class="wr-option" style="margin-top: 14px;">
+          <div class="wr-option-text">
+            <div class="wr-option-label">预热海报缓存</div>
+            <div class="wr-option-hint">同步或导入后在后台预取最近 30 天与默认周期榜单的 TMDB 海报并落盘缓存，打开报告页时不再逐张等待；关闭后仅按需获取</div>
+          </div>
+          <VSwitch v-model="draft.prewarm_posters" :color="ACCENT" hide-details density="compact" />
         </div>
       </section>
 
