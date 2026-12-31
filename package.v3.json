@@ -130,7 +130,7 @@
     "description": "独立读取 Trakt 公开观看历史（免 OAuth、不占免费账号 Community App 名额）或导入导出 ZIP，生成日 / 周 / 月 / 年观影报告与定时推送；时长按标称片长估算，榜单按观看次数排序，不影响现有「观影报告」插件。",
     "labels": "观影,报告,统计,图表,Trakt,Infuse,蓝光",
     "version": "0.1.0",
-    "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/watchreport.png",
+    "icon": "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/main/icons/traktreport.png",
     "author": "warzook",
     "level": 1,
     "system_version": ">=3.3.6,<4",
