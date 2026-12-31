@@ -17,7 +17,15 @@ const props = defineProps({
 
 const host = usePluginHost(props)
 
+const PERIOD_OPTIONS = [
+  { title: '日', value: 'day' },
+  { title: '周', value: 'week' },
+  { title: '月', value: 'month' },
+  { title: '年', value: 'year' },
+]
 const PERIOD_NAMES = { day: '日', week: '周', month: '月', year: '年' }
+const REFRESH_MS = 300000
+const STALE_MS = 60000
 const POSTER_GRADIENTS = [
   'linear-gradient(160deg,#3E4C59,#141A20)',
   'linear-gradient(160deg,#4E7A6A,#16241F)',
@@ -29,6 +37,7 @@ const POSTER_GRADIENTS = [
 const meta = ref(null)
 const overview = ref(null)
 const ranking = ref(null)
+const period = ref('')
 const loading = ref(false)
 const refreshing = ref(false)
 const errorText = ref('')
@@ -36,13 +45,15 @@ const posters = reactive({})
 
 let posterUrls = []
 let loadToken = 0
+let timer = null
+let lastLoadedAt = 0
 let mounted = false
 
 const hasData = computed(() => overview.value?.ok === true)
 
 const periodName = computed(() => {
-  const period = overview.value?.period || meta.value?.default_period || 'month'
-  return PERIOD_NAMES[period] || '月'
+  const value = overview.value?.period || period.value || meta.value?.default_period || 'month'
+  return PERIOD_NAMES[value] || '月'
 })
 
 const subtitle = computed(() => {
@@ -209,13 +220,15 @@ async function fetchReport(options = {}) {
     const metaData = host.unwrap(await host.apiGet('meta'))
     if (token !== loadToken) return
     meta.value = metaData
+    if (!period.value) period.value = metaData?.default_period || 'month'
     if (!metaData?.enabled || !metaData?.data_source?.ok) {
       overview.value = null
       ranking.value = null
+      lastLoadedAt = Date.now()
       return
     }
     const params = {
-      period: metaData.default_period || 'month',
+      period: period.value,
       date: metaData.today || fmt.formatDate(new Date()),
     }
     const [overviewData, rankingData] = await Promise.all([
@@ -225,6 +238,7 @@ async function fetchReport(options = {}) {
     if (token !== loadToken) return
     overview.value = overviewData
     ranking.value = rankingData
+    lastLoadedAt = Date.now()
     if (overviewData?.ok && rankingData?.ok) {
       loadPosters([...(rankingData.movies || []), ...(rankingData.tvs || [])])
     }
@@ -235,6 +249,13 @@ async function fetchReport(options = {}) {
     if (token === loadToken) loading.value = false
     nudgeGridResize()
   }
+}
+
+function setPeriod(value) {
+  if (period.value === value) return
+  period.value = value
+  clearPosters()
+  void fetchReport()
 }
 
 async function reload(force = false) {
@@ -253,31 +274,70 @@ async function reload(force = false) {
   await fetchReport({ silent: hasData.value })
 }
 
+function startTimer() {
+  stopTimer()
+  if (!props.allowRefresh || timer) return
+  timer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    void fetchReport({ silent: hasData.value })
+  }, REFRESH_MS)
+}
+
+function stopTimer() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+function onVisibilityChange() {
+  if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
+  if (!props.allowRefresh || Date.now() - lastLoadedAt < STALE_MS) return
+  void fetchReport({ silent: hasData.value })
+}
+
 function openReport() {
   const path = `/plugin-app/${encodeURIComponent(host.pluginId.value)}/main`
-  const navigation = host.sdk?.navigation
-  if (typeof navigation?.push === 'function') {
-    try {
-      const result = navigation.push({ path })
-      if (result && typeof result.catch === 'function') result.catch(() => {})
-      return
-    } catch {
-      // 回退到 hash 路由
-    }
-  }
-  if (typeof window !== 'undefined') {
+  const fallback = () => {
+    if (typeof window === 'undefined') return
     try {
       window.location.hash = `#${path}`
     } catch {
       // ignore
     }
   }
+  const navigation = host.sdk?.navigation
+  if (typeof navigation?.push === 'function') {
+    try {
+      const result = navigation.push({ path })
+      if (result && typeof result.then === 'function') {
+        result
+          .then(res => {
+            if (res && res.success === false) fallback()
+          })
+          .catch(fallback)
+      } else if (result && result.success === false) {
+        fallback()
+      }
+      return
+    } catch {
+      // 回退到 hash 路由
+    }
+  }
+  fallback()
 }
 
 watch(
   () => props.allowRefresh,
   enabled => {
-    if (enabled && mounted) fetchReport({ silent: hasData.value })
+    if (enabled) {
+      if (mounted && Date.now() - lastLoadedAt >= STALE_MS) {
+        fetchReport({ silent: hasData.value })
+      }
+      startTimer()
+    } else {
+      stopTimer()
+    }
   },
 )
 
@@ -293,10 +353,18 @@ watch(
 onMounted(async () => {
   await fetchReport()
   mounted = true
+  startTimer()
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onVisibilityChange)
+  }
 })
 
 onBeforeUnmount(() => {
   loadToken += 1
+  stopTimer()
+  if (typeof document !== 'undefined') {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+  }
   clearPosters()
 })
 </script>
@@ -320,6 +388,19 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <div class="wr-dash-actions">
+          <div v-if="hasData" class="wr-dash-seg" role="tablist" aria-label="统计周期">
+            <button
+              v-for="item in PERIOD_OPTIONS"
+              :key="item.value"
+              type="button"
+              role="tab"
+              :aria-selected="period === item.value"
+              :class="{ active: period === item.value }"
+              @click="setPeriod(item.value)"
+            >
+              {{ item.title }}
+            </button>
+          </div>
           <button
             type="button"
             class="wr-dash-iconbtn"
@@ -493,9 +574,39 @@ onBeforeUnmount(() => {
 }
 .wr-dash-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+.wr-dash-seg {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.wr-dash-seg button {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.wr-dash-seg button:hover {
+  color: var(--text);
+}
+.wr-dash-seg button.active {
+  background: var(--accent);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(0, 200, 200, 0.3);
 }
 .wr-dash-iconbtn {
   width: 30px;
