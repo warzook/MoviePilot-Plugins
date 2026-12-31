@@ -1260,11 +1260,12 @@ onBeforeUnmount(() => {
   padding: 24px 26px 30px;
   -webkit-font-smoothing: antialiased;
 }
-/* 暗色 · 弹窗/独立页：自带实底，不依赖宿主底色 */
+/* 暗色：透明玻璃。根背景不铺底色，透出宿主弹窗卡片 / 侧栏的玻璃背景，
+   卡片与图表底色用低透明度白色叠加，避免在 MP 玻璃主题里盖成实心黑块 */
 .wr-shell.wr-dark {
-  --bg: #0b0d11;
-  --surface: #14171c;
-  --surface-2: #1a1f26;
+  --bg: transparent;
+  --surface: rgba(255, 255, 255, 0.055);
+  --surface-2: rgba(255, 255, 255, 0.085);
   --text: #eef5f4;
   --text-2: rgba(238, 245, 244, 0.78);
   --text-3: rgba(238, 245, 244, 0.62);
@@ -1278,14 +1279,14 @@ onBeforeUnmount(() => {
   --on-accent: #24090b;
   --avg: #ffb84d;
   --series-3: #a79bff;
-  --heat-zero: #1e242c;
-  --zero-bar: #2b333d;
+  --heat-zero: rgba(255, 255, 255, 0.07);
+  --zero-bar: rgba(255, 255, 255, 0.13);
   --ok: #3ddc97;
   --danger: #ff8a80;
   --warn: #ffb84d;
   --tip-bg: #eef5f4;
   --tip-fg: #10212b;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 28px -22px rgba(0, 0, 0, 0.7);
+  --shadow: none;
 }
 .wr-shell *,
 .wr-shell *::before,
@@ -1303,15 +1304,6 @@ onBeforeUnmount(() => {
   background: transparent;
   border-radius: 0;
   padding: 24px clamp(18px, 2.6vw, 40px) 44px;
-}
-/* 侧栏 + 暗色：透明玻璃。卡片用低透明度白色叠加，透出宿主玻璃背景 */
-.wr-shell--sidebar.wr-dark {
-  --bg: transparent;
-  --surface: rgba(255, 255, 255, 0.055);
-  --surface-2: rgba(255, 255, 255, 0.085);
-  --heat-zero: rgba(255, 255, 255, 0.07);
-  --zero-bar: rgba(255, 255, 255, 0.13);
-  --shadow: none;
 }
 
 .wr-progress {

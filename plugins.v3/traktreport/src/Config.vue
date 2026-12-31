@@ -721,7 +721,8 @@ onMounted(() => {
 /* 暗色 · 透明玻璃：与报告页侧栏一致，根背景透明透出宿主背景，卡片用低透明度白色叠加 */
 .wr-config.wr-dark {
   --wr-bg: transparent;
-  --wr-glass: rgba(11, 13, 17, 0.55);
+  /* 顶栏/底栏不铺深色底，只在滚动时叠一层很淡的白色毛玻璃，避免在宿主玻璃弹窗里压出一条黑带 */
+  --wr-glass: rgba(255, 255, 255, 0.045);
   --wr-card: rgba(255, 255, 255, 0.055);
   --wr-border: rgba(255, 255, 255, 0.1);
   --wr-border-strong: rgba(255, 255, 255, 0.18);
@@ -751,7 +752,7 @@ onMounted(() => {
   gap: 12px;
   padding: 14px 20px;
   background: var(--wr-glass);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.1);
   border-bottom: 1px solid var(--wr-border);
 }
 .wr-brand {
@@ -990,7 +991,7 @@ onMounted(() => {
   gap: 12px;
   padding: 12px 20px;
   background: var(--wr-glass);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px) saturate(1.1);
   border-top: 1px solid var(--wr-border);
 }
 .wr-footer-right {
