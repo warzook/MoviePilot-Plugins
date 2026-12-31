@@ -26,6 +26,7 @@ const DEFAULTS = {
   user_mapping: '',
   black_library: '',
   show_sidebar_nav: true,
+  show_dashboard: true,
   push_enabled: false,
   push_periods: ['week'],
   push_hour: 9,
@@ -105,6 +106,7 @@ function hydrate(config) {
   draft.user_mapping = String(merged.user_mapping ?? '')
   draft.black_library = String(merged.black_library ?? '')
   draft.show_sidebar_nav = merged.show_sidebar_nav !== false
+  draft.show_dashboard = merged.show_dashboard !== false
   draft.push_enabled = Boolean(merged.push_enabled)
   draft.push_periods = normalizePeriods(merged.push_periods)
   const pushHour = Number(merged.push_hour)
@@ -258,6 +260,7 @@ function handleSave() {
     user_mapping: String(draft.user_mapping || '').trim(),
     black_library: blackLibraries.value.join(', '),
     show_sidebar_nav: Boolean(draft.show_sidebar_nav),
+    show_dashboard: Boolean(draft.show_dashboard),
     push_enabled: Boolean(draft.push_enabled),
     push_periods: [...draft.push_periods],
     push_hour: Number.isFinite(Number(draft.push_hour)) ? Math.trunc(Number(draft.push_hour)) : 9,
@@ -333,6 +336,13 @@ onMounted(() => {
               <div class="wr-option-hint">在 MoviePilot 主界面侧栏「发现」分组注册观影报告全页入口</div>
             </div>
             <VSwitch v-model="draft.show_sidebar_nav" :color="ACCENT" hide-details density="compact" />
+          </div>
+          <div class="wr-option">
+            <div class="wr-option-text">
+              <div class="wr-option-label">显示首页小组件</div>
+              <div class="wr-option-hint">在 MoviePilot 首页仪表板添加「观影报告 · 概览」小组件（默认周期概览与 Top 3 海报）</div>
+            </div>
+            <VSwitch v-model="draft.show_dashboard" :color="ACCENT" hide-details density="compact" />
           </div>
         </div>
       </section>

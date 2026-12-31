@@ -103,6 +103,7 @@ def _make_plugin(handler=None, **overrides):
     plugin._user_mapping = {}
     plugin._black_libraries = []
     plugin._show_sidebar_nav = True
+    plugin._show_dashboard = True
     plugin._library_cache = {}
     plugin._folders_cache = {}
     plugin._library_lock = mod.threading.Lock()
@@ -1464,3 +1465,40 @@ def test_push_config_image_toggle():
     assert plugin._push_compact is True
     form_defaults = plugin.get_form()[1]
     assert form_defaults["push_compact"] is False
+
+
+def test_dashboard_hook_declares_overview_widget():
+    """首页小组件：启用且开关开启时声明元信息，返回 Vue 模式三元组（elements=None）。"""
+    plugin = _make_plugin()
+    plugin._default_period = "week"
+    plugin._cache_ttl = 300
+    assert plugin.get_dashboard_meta() == [{"key": "overview", "name": "观影报告 · 概览"}]
+    cols, attrs, elements = plugin.get_dashboard("overview")
+    assert cols == {"cols": 12, "sm": 8, "md": 6}
+    assert attrs["title"] == "观影报告 · 概览"
+    assert attrs["refresh"] == 300
+    assert "周" in attrs["subtitle"]
+    assert elements is None
+    assert plugin.get_dashboard("other") is None
+
+
+def test_dashboard_hook_respects_enabled_and_toggle():
+    """插件未启用或关闭首页小组件开关时不声明、不返回小组件。"""
+    plugin = _make_plugin()
+    plugin._show_dashboard = False
+    assert plugin.get_dashboard_meta() is None
+    assert plugin.get_dashboard("overview") is None
+    plugin._show_dashboard = True
+    plugin._enabled = False
+    assert plugin.get_dashboard_meta() is None
+    assert plugin.get_dashboard() is None
+
+
+def test_dashboard_config_toggle_defaults():
+    """首页小组件开关默认开启，可显式关闭。"""
+    plugin = _make_plugin()
+    plugin.init_plugin({"enabled": True})
+    assert plugin._show_dashboard is True
+    plugin.init_plugin({"enabled": True, "show_dashboard": False})
+    assert plugin._show_dashboard is False
+    assert plugin.get_form()[1]["show_dashboard"] is True

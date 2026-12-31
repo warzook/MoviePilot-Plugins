@@ -136,7 +136,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.6.0"
+    plugin_version = "0.7.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -152,6 +152,7 @@ class WatchReport(_PluginBase):
     _user_mapping: Dict[str, str] = {}
     _black_libraries: List[str] = []
     _show_sidebar_nav: bool = True
+    _show_dashboard: bool = True
     _push_enabled: bool = False
     _push_periods: List[str] = []
     _push_hour: int = _DEFAULT_PUSH_HOUR
@@ -191,6 +192,7 @@ class WatchReport(_PluginBase):
         self._user_mapping = {}
         self._black_libraries = []
         self._show_sidebar_nav = True
+        self._show_dashboard = True
         self._push_enabled = False
         self._push_periods = []
         self._push_hour = _DEFAULT_PUSH_HOUR
@@ -211,6 +213,7 @@ class WatchReport(_PluginBase):
         self._user_mapping = _parse_user_mapping(config.get("user_mapping"))
         self._black_libraries = _parse_name_list(config.get("black_library"))
         self._show_sidebar_nav = bool(config.get("show_sidebar_nav", True))
+        self._show_dashboard = bool(config.get("show_dashboard", True))
         self._push_enabled = bool(config.get("push_enabled"))
         self._push_periods = normalize_periods(config.get("push_periods"))
         self._push_hour = normalize_push_hour(
@@ -246,6 +249,7 @@ class WatchReport(_PluginBase):
                 "user_mapping": "",
                 "black_library": "",
                 "show_sidebar_nav": True,
+                "show_dashboard": True,
                 "push_enabled": False,
                 "push_periods": ["week"],
                 "push_hour": _DEFAULT_PUSH_HOUR,
@@ -272,6 +276,33 @@ class WatchReport(_PluginBase):
                 "order": 40,
             }
         ]
+
+    def get_dashboard_meta(self) -> Optional[List[Dict[str, str]]]:
+        """声明首页仪表板小组件：仅在插件启用且开启小组件开关时返回。"""
+        if not self._enabled or not self._show_dashboard:
+            return None
+        return [{"key": "overview", "name": "观影报告 · 概览"}]
+
+    def get_dashboard(
+        self, key: str = "", **kwargs: Any
+    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], Optional[List[Dict[str, Any]]]]]:
+        """首页仪表板小组件：Vue 模式下 elements 返回 None，由前端 Dashboard 组件渲染。"""
+        if not self._enabled or not self._show_dashboard:
+            return None
+        if key and key != "overview":
+            return None
+        period_names = {"day": "日", "week": "周", "month": "月", "year": "年"}
+        period = period_names.get(self._default_period, "月")
+        return (
+            {"cols": 12, "sm": 8, "md": 6},
+            {
+                "title": "观影报告 · 概览",
+                "subtitle": f"默认统计维度：{period} · 点击查看完整报告",
+                "refresh": max(60, self._cache_ttl),
+                "border": True,
+            },
+            None,
+        )
 
     def get_service(self) -> List[Dict[str, Any]]:
         """注册观影报告定时推送服务（日报 / 周报 / 月报 / 年报）。"""
