@@ -443,8 +443,19 @@ onBeforeUnmount(() => {
   --avg: #ffb84d;
   --series-3: #a79bff;
   --shadow: none;
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  /* 宿主玻璃主题：直接沿用宿主的卡片材质（渐变底色、描边、内棱、圆角），
+     与仪表盘其他卡片保持同一块玻璃；非玻璃主题下这些变量未定义，回退到低透明度白色叠层 */
+  background: var(--glass-v3-card-background, var(--card));
+  border-color: var(--glass-border, var(--border));
+  border-radius: var(--app-theme-surface-radius, 16px);
+  /* 复用宿主的卡片内棱阴影；非玻璃主题下 --glass-v3-rim 未定义则退化为 0（无阴影） */
+  box-shadow:
+    inset 1px 1px 3px rgba(255, 255, 255, calc(var(--glass-v3-rim, 0) * 0.3)),
+    inset -1px -1px 3px rgba(255, 255, 255, calc(var(--glass-v3-rim, 0) * 0.22)),
+    inset 0 0 5px rgba(255, 255, 255, calc(var(--glass-v3-rim, 0) * 0.1)),
+    var(--glass-v3-shadow, var(--shadow));
+  -webkit-backdrop-filter: var(--glass-dashboard-backdrop-filter, blur(14px));
+  backdrop-filter: var(--glass-dashboard-backdrop-filter, blur(14px));
 }
 .wr-dash *,
 .wr-dash *::before,

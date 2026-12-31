@@ -104,7 +104,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.7"
+    plugin_version = "0.1.9"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
