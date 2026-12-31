@@ -264,6 +264,23 @@ class TraktReport(_PluginBase):
         """Vue 模式下详情页由前端 Page 组件实现。"""
         return None
 
+    def get_dashboard(
+        self, key: str = "", **kwargs
+    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], Optional[List[dict]]]]:
+        """注册观影速览仪表盘组件，界面由前端 Vue Dashboard 组件渲染。"""
+        if not self._enabled:
+            return None
+        return (
+            {"cols": 12, "sm": 6, "md": 6},
+            {
+                "title": "Trakt 观影报告",
+                "subtitle": "本期观影速览",
+                "refresh": 300,
+                "border": True,
+            },
+            None,
+        )
+
     def get_sidebar_nav(self) -> List[Dict[str, Any]]:
         """在启用时向侧栏注册 Trakt 观影报告全页入口。"""
         if not self._enabled or not self._show_sidebar_nav:

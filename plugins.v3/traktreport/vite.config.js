@@ -12,6 +12,7 @@ export default defineConfig({
       exposes: {
         './Page': './src/Page.vue',
         './Config': './src/Config.vue',
+        './Dashboard': './src/Dashboard.vue',
         './AppPage': './src/AppPage.vue',
       },
       dts: false,
