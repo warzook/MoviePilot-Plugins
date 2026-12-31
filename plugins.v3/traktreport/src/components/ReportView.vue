@@ -338,7 +338,7 @@ async function loadPosters(items) {
     if (posters[key] !== undefined) continue
     try {
       const blob = await host.apiGet('poster', {
-        params: { item_id: id, media_type: mediaType },
+        params: { item_id: id, media_type: mediaType, v: '2' },
         responseType: 'blob',
         timeout: 20000,
       })

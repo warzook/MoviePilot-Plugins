@@ -705,7 +705,7 @@ class TraktReport(_PluginBase):
             return FastAPIResponse(
                 content=content,
                 media_type=content_type,
-                headers={"Cache-Control": "private, max-age=86400"},
+                headers={"Cache-Control": "private, max-age=3600"},
             )
         detail = self._tmdb_get(f"/{preferred}/{safe_id}")
         poster_path = str((detail or {}).get("poster_path") or "")
