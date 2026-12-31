@@ -24,9 +24,12 @@ from traktreport.aggregate import (  # noqa: E402
     aggregate_trend,
     aggregate_types,
     build_kpis,
+    decorate_ranking,
     filter_rows,
+    poster_cache_key,
     resolve_range,
 )
+from traktreport.image import build_report_image_data  # noqa: E402
 from traktreport.notify import build_kpi_items, build_push_message  # noqa: E402
 from traktreport.trakt_client import (  # noqa: E402
     TraktPublicClient,
@@ -353,6 +356,56 @@ class TestTitleLocalization(unittest.TestCase):
         inserted = self.store.upsert_rows([row], title_resolver=self._localizer().localize)
         self.assertEqual(inserted, 1)
         self.assertEqual(self.store.load_rows()[0]["item_name"], "搏击俱乐部 (1999)")
+
+
+class TestPosterResolution(unittest.TestCase):
+    """电影 / 剧集海报 ID 与缓存命名空间隔离，防止张冠李戴。"""
+
+    def test_ranking_uses_real_tmdb_id_only(self):
+        rows = [
+            {
+                "item_id": "550", "tmdb_id": 550, "item_type": "movie",
+                "item_name": "搏击俱乐部 (1999)", "duration": 8520,
+            },
+            {
+                "item_id": "1396", "tmdb_id": 1396, "item_type": "episode",
+                "item_name": "绝命毒师 - S01E01 - 试播集", "duration": 2700,
+            },
+            {
+                "item_id": "99999", "tmdb_id": None, "item_type": "movie",
+                "item_name": "冷门片 (2020)", "duration": 6000,
+            },
+        ]
+        ranking = decorate_ranking(aggregate_ranking(rows, limit=5))
+        movies = {item["title"]: item for item in ranking["movies"]}
+        tvs = {item["title"]: item for item in ranking["tvs"]}
+        self.assertEqual(movies["搏击俱乐部 (1999)"]["poster_item_id"], 550)
+        self.assertEqual(movies["搏击俱乐部 (1999)"]["item_type"], "movie")
+        self.assertIsNone(movies["冷门片 (2020)"]["tmdb_id"])
+        self.assertIsNone(movies["冷门片 (2020)"]["poster_item_id"])
+        self.assertEqual(tvs["绝命毒师"]["poster_item_id"], 1396)
+        self.assertEqual(tvs["绝命毒师"]["item_type"], "episode")
+
+    def test_poster_cache_key_namespace(self):
+        self.assertEqual(poster_cache_key("movie", 550), "movie:550")
+        self.assertEqual(poster_cache_key("episode", 550), "tv:550")
+        self.assertEqual(poster_cache_key("tv", 550), "tv:550")
+        self.assertEqual(poster_cache_key("movie", None), "")
+
+    def test_report_image_data_isolates_same_numeric_id(self):
+        rng = resolve_range("day", "2026-12-29", now=datetime(2026, 12, 30))
+        ranking = decorate_ranking(
+            {
+                "movies": [{"title": "电影甲", "item_id": "550", "tmdb_id": 550, "plays": 2, "duration": 7200}],
+                "tvs": [{"title": "剧集乙", "item_id": "550", "tmdb_id": 550, "plays": 2, "duration": 2700}],
+            }
+        )
+        data = build_report_image_data(
+            "day", rng, "warzook", {}, [], {}, {}, ranking,
+            posters={"movie:550": b"movie-poster", "tv:550": b"tv-poster"},
+        )
+        self.assertEqual(data.movies[0]["poster"], b"movie-poster")
+        self.assertEqual(data.tvs[0]["poster"], b"tv-poster")
 
 
 if __name__ == "__main__":

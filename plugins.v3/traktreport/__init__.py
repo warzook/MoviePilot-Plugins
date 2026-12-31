@@ -43,8 +43,10 @@ from .aggregate import (
     aggregate_types,
     aggregate_users,
     build_kpis,
+    decorate_ranking,
     filter_rows,
     normalize_period,
+    poster_cache_key,
     normalize_week_start,
     resolve_range,
 )
@@ -95,7 +97,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.1"
+    plugin_version = "0.1.2"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -573,14 +575,7 @@ class TraktReport(_PluginBase):
     ) -> Dict[str, List[Dict[str, Any]]]:
         """按观看次数归并电影与剧集榜单。"""
         rows = filter_rows(self._all_rows(exclude_items), rng.start, rng.end)
-        ranked = aggregate_ranking(rows, limit)
-        for item in ranked.get("movies") or []:
-            item["item_type"] = "movie"
-            item["poster_item_id"] = item["item_id"]
-        for item in ranked.get("tvs") or []:
-            item["item_type"] = "episode"
-            item["poster_item_id"] = item["item_id"]
-        return ranked
+        return decorate_ranking(aggregate_ranking(rows, limit))
 
     # ------------------------------------------------------------------ API 实现
 
@@ -694,12 +689,13 @@ class TraktReport(_PluginBase):
         item_id: str = Query(default=""),
         media_type: str = Query(default="movie"),
     ) -> FastAPIResponse:
-        """代理读取 TMDB 海报，严禁热链 trakt.tv 图片。"""
+        """代理读取 TMDB 海报；movie / tv 是独立 ID 命名空间，严禁跨类型回退。"""
         self._resolve_identity(token)
         safe_id = str(item_id or "").strip()
         if not safe_id.isdigit():
             raise HTTPException(status_code=404, detail="无效条目 ID")
-        cache_key = f"{media_type}:{safe_id}"
+        preferred = "tv" if str(media_type or "").strip().lower() in ("tv", "episode", "show") else "movie"
+        cache_key = poster_cache_key(preferred, safe_id)
         with self._poster_lock:
             cached = self._poster_cache.get(cache_key)
             if cached:
@@ -711,16 +707,10 @@ class TraktReport(_PluginBase):
                 media_type=content_type,
                 headers={"Cache-Control": "private, max-age=86400"},
             )
-        preferred = "tv" if media_type == "episode" else "movie"
         detail = self._tmdb_get(f"/{preferred}/{safe_id}")
         poster_path = str((detail or {}).get("poster_path") or "")
         if not poster_path:
-            fallback = "movie" if preferred == "tv" else "tv"
-            detail = self._tmdb_get(f"/{fallback}/{safe_id}")
-            poster_path = str((detail or {}).get("poster_path") or "")
-        if not poster_path:
             raise HTTPException(status_code=404, detail="海报不存在")
-        self._store().set_meta_cache(cache_key, poster_path=poster_path)
         try:
             from app.sdk.network import RequestUtils
 
@@ -943,12 +933,14 @@ class TraktReport(_PluginBase):
             (ranking or {}).get("tvs") or []
         )[:DEFAULT_TOP_LIMIT]
         for item in candidates:
-            poster_id = str(item.get("poster_item_id") or item.get("item_id") or "").strip()
-            if not poster_id or poster_id in posters:
+            poster_id = str(item.get("poster_item_id") or "").strip()
+            if not poster_id:
                 continue
-            detail = self._tmdb_get(
-                f"/movie/{poster_id}" if item.get("item_type", "movie") != "episode" else f"/tv/{poster_id}"
-            )
+            media_type = "tv" if item.get("item_type") == "episode" else "movie"
+            poster_key = poster_cache_key(media_type, poster_id)
+            if poster_key in posters:
+                continue
+            detail = self._tmdb_get(f"/{media_type}/{poster_id}")
             path = str((detail or {}).get("poster_path") or "")
             if not path:
                 continue
@@ -960,7 +952,7 @@ class TraktReport(_PluginBase):
                     url=f"https://image.tmdb.org/t/p/w342{path}"
                 )
                 if response is not None and response.status_code == 200:
-                    posters[poster_id] = response.content
+                    posters[poster_key] = response.content
             except Exception:
                 continue
             finally:

@@ -281,7 +281,9 @@ const userModel = computed(() => {
 function decorateTop(list) {
   const isCount = metric.value === 'count'
   return (list || []).map((item, idx) => {
-    const posterId = item.poster_item_id || item.item_id
+    const posterId = String(item.poster_item_id ?? '').trim()
+    const mediaType = item.item_type === 'episode' ? 'tv' : 'movie'
+    const posterKey = posterId ? `${mediaType}:${posterId}` : ''
     return {
       key: `${item.item_id || item.title}-${idx}`,
       title: item.title,
@@ -290,7 +292,8 @@ function decorateTop(list) {
       plays: item.plays,
       duration: item.duration,
       posterId,
-      poster: posters[posterId] || '',
+      posterKey,
+      poster: posterKey ? (posters[posterKey] || '') : '',
       right: isCount
         ? `${fmt.formatCount(item.plays)} 次`
         : fmt.formatDuration(item.duration),
@@ -307,7 +310,7 @@ function posterStyle(item) {
 }
 
 function onPosterError(item) {
-  if (item.posterId) posters[item.posterId] = ''
+  if (item.posterKey) posters[item.posterKey] = ''
 }
 
 function clearPosters() {
@@ -325,11 +328,14 @@ function clearPosters() {
 async function loadPosters(items) {
   const entries = new Map()
   for (const item of items || []) {
-    const id = item.poster_item_id || item.item_id
-    if (id && !entries.has(String(id))) entries.set(String(id), item.item_type || 'movie')
+    const id = String(item.poster_item_id ?? '').trim()
+    if (!id) continue
+    const mediaType = item.item_type === 'episode' ? 'tv' : 'movie'
+    const key = `${mediaType}:${id}`
+    if (!entries.has(key)) entries.set(key, { id, mediaType })
   }
-  for (const [id, mediaType] of entries) {
-    if (posters[id] !== undefined) continue
+  for (const [key, { id, mediaType }] of entries) {
+    if (posters[key] !== undefined) continue
     try {
       const blob = await host.apiGet('poster', {
         params: { item_id: id, media_type: mediaType },
@@ -339,12 +345,12 @@ async function loadPosters(items) {
       if (blob instanceof Blob) {
         const url = URL.createObjectURL(blob)
         posterUrls.push(url)
-        posters[id] = url
+        posters[key] = url
       } else {
-        posters[id] = ''
+        posters[key] = ''
       }
     } catch {
-      posters[id] = ''
+      posters[key] = ''
     }
   }
 }

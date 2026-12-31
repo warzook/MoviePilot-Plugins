@@ -364,6 +364,7 @@ def aggregate_ranking(
             entry = {
                 "title": key,
                 "item_id": item_id,
+                "tmdb_id": row.get("tmdb_id"),
                 "plays": 1,
                 "duration": duration,
                 "_best": (1, duration),
@@ -375,6 +376,7 @@ def aggregate_ranking(
         current = (entry["plays"], duration)
         if current > entry["_best"]:
             entry["item_id"] = item_id
+            entry["tmdb_id"] = row.get("tmdb_id") or entry.get("tmdb_id")
             entry["_best"] = current
     result: Dict[str, List[Dict[str, Any]]] = {}
     for name, bucket in (("movies", movies), ("tvs", tvs)):
@@ -387,6 +389,7 @@ def aggregate_ranking(
             {
                 "title": item["title"],
                 "item_id": item["item_id"],
+                "tmdb_id": item["tmdb_id"],
                 "plays": item["plays"],
                 "duration": item["duration"],
             }
@@ -443,3 +446,21 @@ def build_kpis(
             "prev": previous["duration"] / prev_days,
         },
     }
+
+
+def poster_cache_key(media_type: str, item_id: Any) -> str:
+    """返回带媒体类型命名空间的海报键，避免电影与剧集同数字 ID 串号。"""
+    safe_id = str(item_id or "").strip()
+    kind = "tv" if str(media_type or "").strip().lower() in ("tv", "episode", "show") else "movie"
+    return f"{kind}:{safe_id}" if safe_id else ""
+
+
+def decorate_ranking(
+    ranked: Dict[str, List[Dict[str, Any]]]
+) -> Dict[str, List[Dict[str, Any]]]:
+    """为榜单补充媒体类型与真实 TMDB ID；无 TMDB ID 时不出海报，不用 Trakt ID 冒充。"""
+    for media_type, bucket in (("movie", "movies"), ("episode", "tvs")):
+        for item in ranked.get(bucket) or []:
+            item["item_type"] = media_type
+            item["poster_item_id"] = item.get("tmdb_id")
+    return ranked

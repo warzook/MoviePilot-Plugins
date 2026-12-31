@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from .aggregate import WEEKDAY_NAMES, PeriodRange, normalize_period
+from .aggregate import WEEKDAY_NAMES, PeriodRange, normalize_period, poster_cache_key
 from .notify import (
     PEAK_LABELS,
     PERIOD_NAMES,
@@ -343,13 +343,15 @@ def build_report_image_data(
             title = str(row.get("title") or "").strip()
             if not title:
                 continue
-            poster_id = str(row.get("poster_item_id") or row.get("item_id") or "")
+            poster_id = str(row.get("poster_item_id") or "").strip()
+            media_type = "tv" if row.get("item_type") == "episode" else "movie"
+            poster_key = poster_cache_key(media_type, poster_id)
             items.append(
                 {
                     "title": title,
                     "duration": _to_int(row.get("duration")),
                     "plays": _to_int(row.get("plays")),
-                    "poster": poster_map.get(poster_id),
+                    "poster": poster_map.get(poster_key) if poster_key else None,
                 }
             )
         return items
