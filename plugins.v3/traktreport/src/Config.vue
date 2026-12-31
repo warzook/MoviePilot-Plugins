@@ -71,6 +71,7 @@ const draft = reactive({ ...DEFAULTS, push_periods: ['week'] })
 const syncing = ref(false)
 const localizing = ref(false)
 const importing = ref(false)
+const testing = ref(false)
 const zipInput = ref('')
 const syncState = ref(null)
 const metaError = ref('')
@@ -210,6 +211,29 @@ async function importZip() {
     host.notify('warning', error?.message || '导入失败')
   } finally {
     importing.value = false
+  }
+}
+
+async function sendTestPush() {
+  if (testing.value) return
+  testing.value = true
+  try {
+    const period = draft.push_periods[0] || 'week'
+    const result = host.unwrap(await host.apiPost('push/test', { period }))
+    if (result?.sent) {
+      const via = result.image ? '报告长图' : '文字消息'
+      const notes = []
+      if (result.fallback_previous) notes.push('当前周期无数据，已改发上一周期')
+      if (result.image_fallback) notes.push('长图未生成，已退回文字')
+      const suffix = notes.length ? `；${notes.join('；')}` : ''
+      host.notify('success', `测试推送已发送（${result.viewer} · ${result.range} · ${via}${suffix}）`)
+    } else {
+      host.notify('warning', result?.error || '测试推送未发送')
+    }
+  } catch (error) {
+    host.notify('warning', error?.message || '测试推送失败')
+  } finally {
+    testing.value = false
   }
 }
 
@@ -629,6 +653,14 @@ onMounted(() => {
             />
             <div class="wr-field-hint">按系统时区在整点推送</div>
           </div>
+        </div>
+        <div class="wr-push-actions">
+          <button type="button" class="wr-btn wr-btn--line" :disabled="testing" @click="sendTestPush">
+            <span>{{ testing ? '发送中…' : '发送测试推送' }}</span>
+          </button>
+          <span class="wr-field-hint">
+            立即发送一条测试推送（取第一个已选周期，当前周期无数据时回退到上一周期）；按上面的长图 / 精简图开关发送，使用已保存的配置与已同步数据
+          </span>
         </div>
       </section>
 

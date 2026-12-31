@@ -104,7 +104,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.5"
+    plugin_version = "0.1.6"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -377,6 +377,13 @@ class TraktReport(_PluginBase):
                 "methods": ["POST"],
                 "auth": "bear",
                 "summary": "从 Trakt 导出的 ZIP 导入历史",
+            },
+            {
+                "path": "/push/test",
+                "endpoint": self.api_push_test,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "立即发送一条测试推送",
             },
             {
                 "path": "/image/{token}",
@@ -1038,6 +1045,48 @@ class TraktReport(_PluginBase):
             raise HTTPException(status_code=400, detail=f"ZIP 读取失败：{error}")
         return _ok(result, "" if result.get("ok") else str(result.get("error") or "导入失败"))
 
+    def api_push_test(
+        self,
+        token: Annotated[TokenPayload, Depends(verify_token)],
+        payload: Optional[Dict[str, Any]] = Body(default=None),
+    ) -> Dict[str, Any]:
+        """管理员立即发送一条测试推送：优先当前周期，无数据时回退上一周期。"""
+        _, is_admin = self._resolve_identity(token)
+        if not is_admin:
+            raise HTTPException(status_code=403, detail="仅管理员可发送测试推送")
+        if not self._enabled or not self._trakt_username:
+            return _ok({"sent": False, "error": "请先启用插件并填写 Trakt 用户名与 Client ID"})
+        body = payload if isinstance(payload, dict) else {}
+        fallback = self._push_periods[0] if self._push_periods else "week"
+        period = normalize_period(str(body.get("period") or "").strip(), fallback)
+        rng = resolve_range(period, self._today().isoformat(), week_start=self._week_start)
+        try:
+            result = self._deliver_period_report(period, rng)
+            fallback_previous = False
+            if not result.get("sent"):
+                prev_anchor = (rng.start.date() - timedelta(days=1)).isoformat()
+                prev_rng = resolve_range(period, prev_anchor, week_start=self._week_start)
+                result = self._deliver_period_report(period, prev_rng)
+                fallback_previous = bool(result.get("sent"))
+            if not result.get("sent"):
+                return _ok(
+                    {
+                        "sent": False,
+                        "error": f"当前周期与上一周期（{rng.prev_label}）都没有观看数据，无法生成测试推送",
+                    }
+                )
+        except Exception as error:  # noqa: BLE001 - 推送异常需要回传前端提示
+            return _ok({"sent": False, "error": f"测试推送发送失败：{error}"})
+        sent = dict(result)
+        sent.update(
+            {
+                "period": period,
+                "viewer": self._trakt_username,
+                "fallback_previous": fallback_previous,
+            }
+        )
+        return _ok(sent)
+
     # ------------------------------------------------------------------ 推送与长图
 
     def _report_link(self) -> str:
@@ -1220,14 +1269,20 @@ class TraktReport(_PluginBase):
         normalized = normalize_period(period)
         anchor = (self._today() - timedelta(days=1)).isoformat()
         rng = resolve_range(normalized, anchor, week_start=self._week_start)
+        self._deliver_period_report(normalized, rng)
+
+    def _deliver_period_report(
+        self, period: str, rng: PeriodRange
+    ) -> Dict[str, Any]:
+        """按当前推送配置发送指定周期的报告，返回是否送达与送达形式。"""
         overview = self._build_overview(rng, self._blacklist())
         kpis = overview.get("kpis") or {}
         if not kpis.get("plays", {}).get("value") and not kpis.get("duration", {}).get("value"):
-            return
+            return {"sent": False, "range": rng.label}
         ranking = self._build_ranking(rng, DEFAULT_TOP_LIMIT, self._blacklist())
         link = self._report_link()
         content, text = build_push_message(
-            normalized,
+            period,
             rng,
             self._trakt_username,
             kpis,
@@ -1241,7 +1296,7 @@ class TraktReport(_PluginBase):
         image_url = ""
         if self._push_image:
             image_url = self._build_report_image(
-                normalized,
+                period,
                 rng,
                 self._trakt_username,
                 overview,
@@ -1253,12 +1308,18 @@ class TraktReport(_PluginBase):
             self.post_message(
                 mtype=MessageType.Plugin,
                 title=content.title,
-                text=build_image_caption(normalized, self._trakt_username, kpis),
+                text=build_image_caption(period, self._trakt_username, kpis),
                 image=image_url,
                 link=link,
                 username=self._trakt_username,
             )
-            return
+            return {
+                "sent": True,
+                "range": rng.label,
+                "image": True,
+                "compact": bool(self._push_compact),
+                "image_fallback": False,
+            }
         self.post_message(
             mtype=MessageType.Plugin,
             title=content.title,
@@ -1267,3 +1328,10 @@ class TraktReport(_PluginBase):
             link=link,
             username=self._trakt_username,
         )
+        return {
+            "sent": True,
+            "range": rng.label,
+            "image": False,
+            "compact": False,
+            "image_fallback": bool(self._push_image),
+        }
