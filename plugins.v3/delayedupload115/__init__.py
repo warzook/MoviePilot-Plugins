@@ -805,7 +805,7 @@ class DelayedUpload115(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/delayedupload115.png"
     )
-    plugin_version = "1.0.5"
+    plugin_version = "1.1.0"
     plugin_author = "warzook"
     plugin_config_prefix = "delayedupload115_"
     plugin_order = 30
@@ -833,6 +833,8 @@ class DelayedUpload115(_PluginBase):
     _rich_notify: bool = True
     # 侧栏入口：开启时在 MoviePilot 主界面侧边栏显示插件入口
     _show_sidebar_nav: bool = True
+    # 首页仪表板小组件：开启时在首页提供「115延迟上传 · 概览」卡片
+    _show_dashboard: bool = True
     # 历史记录最多保留条数
     _history_limit: int = _HISTORY_LIMIT
 
@@ -912,6 +914,7 @@ class DelayedUpload115(_PluginBase):
         self._notify = _as_bool(config.get("notify"), False)
         self._rich_notify = _as_bool(config.get("rich_notify"), True)
         self._show_sidebar_nav = _as_bool(config.get("show_sidebar_nav"), True)
+        self._show_dashboard = _as_bool(config.get("show_dashboard"), True)
         self._history_limit = _bounded_int(
             config.get("history_limit"),
             _HISTORY_LIMIT,
@@ -976,6 +979,7 @@ class DelayedUpload115(_PluginBase):
                 "notify": self._notify,
                 "rich_notify": self._rich_notify,
                 "show_sidebar_nav": self._show_sidebar_nav,
+                "show_dashboard": self._show_dashboard,
                 "history_limit": self._history_limit,
                 "onlyonce": False,
             }
@@ -1906,6 +1910,7 @@ class DelayedUpload115(_PluginBase):
             ("同时上传已有文件", "是" if self._upload_existing else "否"),
             ("仅秒传模式", "是" if self._rapid_only else "否"),
             ("显示侧栏入口", "是" if self._show_sidebar_nav else "否"),
+            ("显示首页小组件", "是" if self._show_dashboard else "否"),
             ("发送通知", "是" if self._notify else "否"),
             ("富文本通知", "是" if self._rich_notify else "否"),
             ("历史记录上限", f"{self._history_limit} 条"),
@@ -1970,6 +1975,7 @@ class DelayedUpload115(_PluginBase):
                 "notify": False,
                 "rich_notify": True,
                 "show_sidebar_nav": True,
+                "show_dashboard": True,
                 "history_limit": _HISTORY_LIMIT,
                 "onlyonce": False,
             },
@@ -2001,6 +2007,38 @@ class DelayedUpload115(_PluginBase):
                 "order": 46,
             }
         ]
+
+    def get_dashboard_meta(self) -> Optional[List[Dict[str, str]]]:
+        """声明首页仪表板小组件：仅在插件启用且开启小组件开关时返回。"""
+        if not self._enabled or not self._show_dashboard:
+            return None
+        return [{"key": "overview", "name": "115延迟上传 · 概览"}]
+
+    def get_dashboard(
+        self, key: str = "", **kwargs: Any
+    ) -> Optional[Tuple[Dict[str, Any], Dict[str, Any], Optional[List[Dict[str, Any]]]]]:
+        """首页仪表板小组件：Vue 模式下 elements 返回 None，由前端 Dashboard 组件渲染。"""
+        if not self._enabled or not self._show_dashboard:
+            return None
+        if key and key != "overview":
+            return None
+        mapping_count = len(self._mappings)
+        if mapping_count:
+            subtitle = f"{mapping_count} 个目录映射 · 延迟 {self._delay_minutes} 分钟"
+        else:
+            subtitle = "尚未配置目录映射"
+        if self._rapid_only:
+            subtitle += " · 仅秒传"
+        return (
+            {"cols": 12, "sm": 8, "md": 6},
+            {
+                "title": "115延迟上传 · 概览",
+                "subtitle": subtitle,
+                "refresh": 30,
+                "border": True,
+            },
+            None,
+        )
 
     def _mapping_for_root(self, root: Optional[str]) -> Optional[Dict[str, str]]:
         """

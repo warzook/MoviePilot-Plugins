@@ -13,6 +13,7 @@ export default defineConfig({
         './Page': './src/Page.vue',
         './AppPage': './src/AppPage.vue',
         './Config': './src/Config.vue',
+        './Dashboard': './src/components/Dashboard.vue',
       },
       dts: false,
       shared: {

@@ -536,6 +536,55 @@ def test_sidebar_nav_registration_and_toggle(plugin_factory, tmp_path):
     assert rows["显示侧栏入口"] == "是"
 
 
+def test_dashboard_hook_declares_overview_widget(plugin_factory):
+    """首页小组件：启用且开关开启时声明元信息，返回 Vue 模式三元组（elements=None）。"""
+    plugin, _ = plugin_factory(FakeU115(), show_dashboard=True)
+    assert plugin.get_dashboard_meta() == [{"key": "overview", "name": "115延迟上传 · 概览"}]
+    cols, attrs, elements = plugin.get_dashboard("overview")
+    assert cols == {"cols": 12, "sm": 8, "md": 6}
+    assert attrs["title"] == "115延迟上传 · 概览"
+    assert attrs["refresh"] == 30
+    assert "1 个目录映射" in attrs["subtitle"]
+    assert "10 分钟" in attrs["subtitle"]
+    assert elements is None
+    assert plugin.get_dashboard("other") is None
+
+
+def test_dashboard_hook_respects_enabled_and_toggle(plugin_factory, tmp_path):
+    """插件未启用或关闭首页小组件开关时不声明、不返回小组件。"""
+    plugin, _ = plugin_factory(FakeU115(), show_dashboard=False)
+    assert plugin.get_dashboard_meta() is None
+    assert plugin.get_dashboard("overview") is None
+    plugin.init_plugin(
+        {
+            "enabled": False,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "show_dashboard": True,
+        }
+    )
+    assert plugin.get_dashboard_meta() is None
+    assert plugin.get_dashboard() is None
+
+
+def test_dashboard_config_toggle_defaults(plugin_factory, tmp_path):
+    """首页小组件开关默认开启，可显式关闭并写入配置摘要。"""
+    plugin, _ = plugin_factory(FakeU115())
+    assert plugin._show_dashboard is True
+    plugin.init_plugin(
+        {
+            "enabled": True,
+            "monitor_dir": str(tmp_path),
+            "target_folder": "/待整理",
+            "show_dashboard": False,
+        }
+    )
+    assert plugin._show_dashboard is False
+    rows = {row["label"]: row["value"] for row in plugin.api_state()["data"]["config_rows"]}
+    assert rows["显示首页小组件"] == "否"
+    assert plugin.get_form()[1]["show_dashboard"] is True
+
+
 def test_service_registration_and_vue_mode(plugin_factory, tmp_path):
     """启用时注册 interval 扫描服务；Vue 模式下表单/详情页返回空壳并暴露状态接口。"""
     fake = FakeU115()
@@ -731,6 +780,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
         "notify",
         "rich_notify",
         "show_sidebar_nav",
+        "show_dashboard",
         "history_limit",
         "onlyonce",
     }
@@ -746,6 +796,7 @@ def test_config_defaults_cover_all_fields(plugin_factory, tmp_path):
     assert defaults["notify"] is False
     assert defaults["rich_notify"] is True
     assert defaults["show_sidebar_nav"] is True
+    assert defaults["show_dashboard"] is True
     assert defaults["history_limit"] == 100
     assert defaults["onlyonce"] is False
 
@@ -1038,10 +1089,11 @@ def test_state_api_payload_for_page(plugin_factory, monkeypatch, tmp_path):
 
     labels = [row["label"] for row in data["config_rows"]]
     assert labels[:2] == ["监控目录", "115 目标文件夹"]
-    assert "延迟上传" in labels and len(labels) == 14
+    assert "延迟上传" in labels and len(labels) == 15
     assert "仅秒传模式" in labels
     assert "接口限速" in labels
     assert "显示侧栏入口" in labels
+    assert "显示首页小组件" in labels
     assert "历史记录上限" in labels
 
 
