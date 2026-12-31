@@ -463,7 +463,7 @@ onMounted(() => {
         <div class="wr-option" style="margin-top: 14px;">
           <div class="wr-option-text">
             <div class="wr-option-label">电影 / 剧集中文片名</div>
-            <div class="wr-option-hint">同步与导入时按 TMDB 简体中文补全 Trakt 英文标题，查不到中文时保留原名；已入库记录可用上方「补全中文片名」回填</div>
+            <div class="wr-option-hint">按 TMDB 简体中文补全 Trakt 英文标题，查不到中文时保留原名；升级后首次打开报告、插件启动、同步或导入时会自动回填旧记录，也可用上方「补全中文片名」手动触发</div>
           </div>
           <VSwitch v-model="draft.localize_titles" :color="ACCENT" hide-details density="compact" />
         </div>

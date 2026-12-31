@@ -23,6 +23,7 @@ _DEFAULT_MOVIE_RUNTIME = 120
 _DEFAULT_EPISODE_RUNTIME = 45
 _OVERLAP_MINUTES = 2
 _PAGE_SLEEP = 0.3
+_TITLE_MISS_TTL_DAYS = 30
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS trakt_play (
@@ -394,19 +395,38 @@ class TraktStore:
         return minutes if minutes > 0 else None
 
     def get_title_cache(self, cache_key: str) -> Optional[str]:
-        """读取已缓存的中文标题。"""
+        """
+        读取标题缓存：命中中文返回标题，空串表示已知无中文译名的负缓存，None 表示未缓存。
+
+        负缓存超过 30 天后失效，允许 TMDB 后续补齐译名时重新查询。
+        """
         with self._lock, self._connection() as conn:
             row = conn.execute(
-                "SELECT title_text FROM trakt_title_cache WHERE cache_key = ?",
+                "SELECT title_text, fetched_at FROM trakt_title_cache WHERE cache_key = ?",
                 (str(cache_key),),
             ).fetchone()
-        return str(row["title_text"]) if row and row["title_text"] else None
+        if not row:
+            return None
+        text = str(row["title_text"] or "").strip()
+        if text:
+            return text
+        try:
+            fetched = datetime.strptime(str(row["fetched_at"] or ""), "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return ""
+        if datetime.now() - fetched > timedelta(days=_TITLE_MISS_TTL_DAYS):
+            return None
+        return ""
+
+    def has_unlocalized_rows(self) -> bool:
+        """是否存在标题仍不含中文的记录（用于判断是否需要继续补全中文片名）。"""
+        with self._lock, self._connection() as conn:
+            rows = conn.execute("SELECT DISTINCT title FROM trakt_play").fetchall()
+        return any(not has_cjk(row["title"] or "") for row in rows)
 
     def set_title_cache(self, cache_key: str, title_text: str) -> None:
-        """缓存命中的中文标题，避免重复请求 TMDB。"""
+        """缓存中文标题；空串表示 TMDB 暂无中文译名的负缓存。"""
         text = str(title_text or "").strip()
-        if not text:
-            return
         with self._lock, self._connection() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO trakt_title_cache(cache_key, title_text, fetched_at) "
@@ -415,7 +435,9 @@ class TraktStore:
             )
 
     def localize_existing(
-        self, title_resolver: Callable[[Dict[str, Any]], Dict[str, Any]]
+        self,
+        title_resolver: Callable[[Dict[str, Any]], Dict[str, Any]],
+        should_stop: Optional[Callable[[], bool]] = None,
     ) -> int:
         """对已入库但仍是英文标题的记录补全中文名，返回实际更新条数。"""
         if not title_resolver:
@@ -430,6 +452,8 @@ class TraktStore:
             updated = 0
             changed: List[Tuple[str, str, str, str]] = []
             for row in rows:
+                if should_stop and should_stop():
+                    break
                 try:
                     fixed = title_resolver(row)
                 except Exception:

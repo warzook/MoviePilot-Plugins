@@ -78,6 +78,7 @@ _POSTER_CACHE_CONTROL = "private, max-age=3600"
 _IMAGE_TOKEN_TTL = 3600
 _IMAGE_RETENTION = 7 * 86400
 _IMAGE_TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_LOCALIZE_FIRST_RUN_BUDGET = 6.0
 
 
 def _ok(data: Any, message: str = "") -> Dict[str, Any]:
@@ -103,7 +104,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.3"
+    plugin_version = "0.1.4"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -144,12 +145,19 @@ class TraktReport(_PluginBase):
         self._prewarm_lock = threading.Lock()
         self._prewarm_stop = threading.Event()
         self._prewarm_thread: Optional[threading.Thread] = None
+        self._localize_lock = threading.Lock()
+        self._localize_stop = threading.Event()
+        self._localize_thread: Optional[threading.Thread] = None
+        self._localize_attempted = False
 
     def init_plugin(self, config: Optional[Dict[str, Any]] = None) -> None:
         """读取并校验插件配置。"""
         self.stop_service()
         self._prewarm_stop = threading.Event()
         self._prewarm_thread = None
+        self._localize_stop = threading.Event()
+        self._localize_thread = None
+        self._localize_attempted = False
         self._enabled = False
         self._trakt_username = ""
         self._trakt_client_id = ""
@@ -208,6 +216,7 @@ class TraktReport(_PluginBase):
         self._push_image = bool(config.get("push_image", True))
         self._push_compact = bool(config.get("push_compact", False))
         self._schedule_prewarm()
+        self._schedule_localize()
 
     def get_state(self) -> bool:
         """返回插件是否启用。"""
@@ -216,6 +225,7 @@ class TraktReport(_PluginBase):
     def stop_service(self) -> None:
         """停止服务并清空内存缓存。"""
         self._prewarm_stop.set()
+        self._localize_stop.set()
         self._clear_cache()
 
     @staticmethod
@@ -580,6 +590,69 @@ class TraktReport(_PluginBase):
         except Exception:
             pass
 
+    # ------------------------------------------------------------------ 中文片名自动补全
+
+    def _has_unlocalized_rows(self) -> bool:
+        """是否存在已入库但标题仍不含中文的记录。"""
+        return self._store().has_unlocalized_rows()
+
+    def _schedule_localize(self) -> None:
+        """后台补全已入库记录的英文标题，不阻塞配置保存或报告请求。"""
+        if not self._localize_titles or not self._enabled:
+            return
+        with self._localize_lock:
+            if self._localize_thread is not None and self._localize_thread.is_alive():
+                return
+            self._localize_stop = threading.Event()
+            stop_event = self._localize_stop
+            thread = threading.Thread(
+                target=self._run_localize,
+                args=(stop_event,),
+                name="TraktReportLocalize",
+                daemon=True,
+            )
+            self._localize_thread = thread
+            thread.start()
+
+    def _run_localize(self, stop_event: threading.Event) -> None:
+        """串行补全中文片名，完成后清理报告缓存让下一次请求读到中文。"""
+        try:
+            resolver = self._title_resolver()
+            if not resolver:
+                return
+            updated = self._store().localize_existing(
+                resolver, should_stop=stop_event.is_set
+            )
+            self._localize_attempted = True
+            if updated:
+                self._clear_cache()
+        except Exception:
+            return
+
+    def _ensure_localized(self) -> None:
+        """
+        首次打开报告时在时间预算内同步补全中文标题，保证榜单尽量直接显示中文；
+        预算用尽后交给后台线程继续补全。
+        """
+        if not self._localize_titles or not self._enabled or self._localize_attempted:
+            return
+        resolver = self._title_resolver()
+        if not resolver:
+            return
+        deadline = time.time() + _LOCALIZE_FIRST_RUN_BUDGET
+        try:
+            updated = self._store().localize_existing(
+                resolver, should_stop=lambda: time.time() >= deadline
+            )
+        except Exception:
+            return
+        self._localize_attempted = True
+        if updated:
+            self._clear_cache()
+        # 预算耗尽仍有剩余记录时，交给后台线程继续，避免拖慢首屏
+        if self._has_unlocalized_rows():
+            self._schedule_localize()
+
     def _cache_get(self, key: Tuple[Any, ...]) -> Optional[Any]:
         """读取未过期的内存缓存。"""
         now = time.time()
@@ -697,6 +770,7 @@ class TraktReport(_PluginBase):
             if result.get("ok"):
                 self._clear_cache()
                 self._schedule_prewarm()
+                self._schedule_localize()
             return result
 
     def _import_zip_bytes(self, data: Any) -> Dict[str, Any]:
@@ -717,6 +791,7 @@ class TraktReport(_PluginBase):
             )
         self._clear_cache()
         self._schedule_prewarm()
+        self._schedule_localize()
         return {"ok": True, "inserted": inserted, "total": len(rows), "last_watched_at": max_at}
 
     def _all_rows(self, exclude_items: Optional[Iterable[str]] = None) -> List[Dict[str, Any]]:
@@ -818,6 +893,7 @@ class TraktReport(_PluginBase):
         """返回指定周期概览与趋势。"""
         self._resolve_identity(token)
         self._schedule_prewarm()
+        self._ensure_localized()
         rng = resolve_range(
             period or self._default_period,
             date or self._today().strftime("%Y-%m-%d"),

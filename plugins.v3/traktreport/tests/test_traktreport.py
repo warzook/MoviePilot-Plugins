@@ -367,6 +367,52 @@ class TestTitleLocalization(unittest.TestCase):
         self.assertEqual(inserted, 1)
         self.assertEqual(self.store.load_rows()[0]["item_name"], "搏击俱乐部 (1999)")
 
+    def test_alternative_titles_fallback_and_negative_cache(self):
+        self.responses["/movie/777"] = {"title": "Some English Movie"}
+        self.responses["/movie/777/alternative_titles"] = {
+            "titles": [
+                {"iso_3166_1": "US", "title": "Some English Movie"},
+                {"iso_3166_1": "TW", "title": "某英文電影"},
+                {"iso_3166_1": "CN", "title": "某英文电影"},
+            ]
+        }
+        localizer = self._localizer()
+        row = normalize_entry(
+            _movie_entry(5, "2026-12-29T14:00:00.000Z", tmdb_id=777, title="Some English Movie"),
+            "movie",
+        )
+        self.assertEqual(localizer.localize(row)["title"], "某英文电影")
+        self.assertEqual(self.store.get_title_cache("movie:777"), "某英文电影")
+
+        unknown = normalize_entry(
+            _movie_entry(6, "2026-12-29T14:30:00.000Z", tmdb_id=999, title="Original English"),
+            "movie",
+        )
+        first = self._localizer()
+        self.assertEqual(first.localize(unknown)["title"], "Original English")
+        self.assertEqual(self.store.get_title_cache("movie:999"), "")
+
+        calls_before = len(self.calls)
+        second = self._localizer()
+        self.assertEqual(second.localize(unknown)["title"], "Original English")
+        self.assertEqual(len(self.calls), calls_before)
+
+    def test_localize_existing_supports_early_stop(self):
+        row = normalize_entry(_movie_entry(7, "2026-12-29T15:00:00.000Z"), "movie")
+        self.store.upsert_rows([row])
+        self.assertTrue(self.store.has_unlocalized_rows())
+        updated = self.store.localize_existing(
+            self._localizer().localize, should_stop=lambda: True
+        )
+        self.assertEqual(updated, 0)
+        self.assertEqual(self.store.load_rows()[0]["item_name"], "Fight Club (1999)")
+
+    def test_localize_existing_clears_unlocalized_flag(self):
+        row = normalize_entry(_movie_entry(8, "2026-12-29T16:00:00.000Z"), "movie")
+        self.store.upsert_rows([row])
+        self.assertEqual(self.store.localize_existing(self._localizer().localize), 1)
+        self.assertFalse(self.store.has_unlocalized_rows())
+
 
 class TestPosterResolution(unittest.TestCase):
     """电影 / 剧集海报 ID 与缓存命名空间隔离，防止张冠李戴。"""
