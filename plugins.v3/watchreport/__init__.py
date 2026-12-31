@@ -69,6 +69,7 @@ from .notify import (
 _DEFAULT_CACHE_TTL = 300
 _DEFAULT_LIMIT = 5
 _DEFAULT_PUSH_HOUR = 9
+_DEFAULT_MIN_DURATION = 0
 _MAX_POSTER_CACHE = 120
 _IMAGE_TOKEN_TTL = 3600
 _IMAGE_RETENTION = 7 * 86400
@@ -135,7 +136,7 @@ class WatchReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/watchreport.png"
     )
-    plugin_version = "0.5.2"
+    plugin_version = "0.6.0"
     plugin_author = "warzook"
     plugin_config_prefix = "watchreport_"
     plugin_order = 40
@@ -147,6 +148,7 @@ class WatchReport(_PluginBase):
     _default_period: str = "month"
     _week_start: int = 1
     _cache_ttl: int = _DEFAULT_CACHE_TTL
+    _min_duration: int = _DEFAULT_MIN_DURATION
     _user_mapping: Dict[str, str] = {}
     _black_libraries: List[str] = []
     _show_sidebar_nav: bool = True
@@ -185,6 +187,7 @@ class WatchReport(_PluginBase):
         self._default_period = "month"
         self._week_start = 1
         self._cache_ttl = _DEFAULT_CACHE_TTL
+        self._min_duration = _DEFAULT_MIN_DURATION
         self._user_mapping = {}
         self._black_libraries = []
         self._show_sidebar_nav = True
@@ -201,6 +204,9 @@ class WatchReport(_PluginBase):
         self._week_start = normalize_week_start(config.get("week_start", 1))
         self._cache_ttl = _clamp_int(
             config.get("cache_ttl"), 30, 3600, _DEFAULT_CACHE_TTL
+        )
+        self._min_duration = _clamp_int(
+            config.get("min_duration"), 0, 3600, _DEFAULT_MIN_DURATION
         )
         self._user_mapping = _parse_user_mapping(config.get("user_mapping"))
         self._black_libraries = _parse_name_list(config.get("black_library"))
@@ -236,6 +242,7 @@ class WatchReport(_PluginBase):
                 "default_period": "month",
                 "week_start": 1,
                 "cache_ttl": _DEFAULT_CACHE_TTL,
+                "min_duration": _DEFAULT_MIN_DURATION,
                 "user_mapping": "",
                 "black_library": "",
                 "show_sidebar_nav": True,
@@ -537,13 +544,16 @@ class WatchReport(_PluginBase):
             rng.start.isoformat(),
             rng.end.isoformat(),
             user_id or "all",
+            self._min_duration,
         )
         cached = self._cache_get(cache_key)
         if cached is not None:
             return list(cached)
         ok, rows, _ = self._query(
             client,
-            lambda exclude: build_items_sql(rng, user_id, exclude),
+            lambda exclude: build_items_sql(
+                rng, user_id, exclude, min_duration=self._min_duration
+            ),
             ["item_id", "item_type"],
         )
         if not ok or not rows:
@@ -781,6 +791,7 @@ class WatchReport(_PluginBase):
             rng.anchor_date.isoformat(),
             user_id or "all",
             self._week_start,
+            self._min_duration,
         )
         cached = self._cache_get(cache_key)
         if cached is not None:
@@ -811,7 +822,12 @@ class WatchReport(_PluginBase):
         ok, summary_rows, error = self._query(
             client,
             lambda exclude: build_summary_sql(
-                rng.start, rng.end, user_id, exclude, exclude_items
+                rng.start,
+                rng.end,
+                user_id,
+                exclude,
+                exclude_items,
+                min_duration=self._min_duration,
             ),
             ["plays", "items", "active_days", "duration"],
         )
@@ -822,7 +838,12 @@ class WatchReport(_PluginBase):
         prev_ok, prev_rows, _ = self._query(
             client,
             lambda exclude: build_summary_sql(
-                rng.prev_start, rng.prev_end, user_id, exclude, prev_exclude_items
+                rng.prev_start,
+                rng.prev_end,
+                user_id,
+                exclude,
+                prev_exclude_items,
+                min_duration=self._min_duration,
             ),
             ["plays", "items", "active_days", "duration"],
         )
@@ -835,21 +856,27 @@ class WatchReport(_PluginBase):
 
         trend_ok, trend_rows, _ = self._query(
             client,
-            lambda exclude: build_trend_sql(rng, user_id, exclude, exclude_items),
+            lambda exclude: build_trend_sql(
+                rng, user_id, exclude, exclude_items, min_duration=self._min_duration
+            ),
             ["bucket", "plays", "duration"],
         )
         trend = aggregate_trend(trend_rows if trend_ok else [], rng)
 
         heat_ok, heat_rows, _ = self._query(
             client,
-            lambda exclude: build_heatmap_sql(rng, user_id, exclude, exclude_items),
+            lambda exclude: build_heatmap_sql(
+                rng, user_id, exclude, exclude_items, min_duration=self._min_duration
+            ),
             ["w", "h", "plays", "duration"],
         )
         heatmap = aggregate_heatmap(heat_rows if heat_ok else [])
 
         types_ok, types_rows, _ = self._query(
             client,
-            lambda exclude: build_types_sql(rng, user_id, exclude, exclude_items),
+            lambda exclude: build_types_sql(
+                rng, user_id, exclude, exclude_items, min_duration=self._min_duration
+            ),
             ["item_type", "plays", "duration"],
         )
         types = aggregate_types(types_rows if types_ok else [])
@@ -858,7 +885,9 @@ class WatchReport(_PluginBase):
         if is_admin and user_id is None:
             users_ok, user_rows, _ = self._query(
                 client,
-                lambda exclude: build_users_sql(rng, exclude, exclude_items),
+                lambda exclude: build_users_sql(
+                    rng, exclude, exclude_items, min_duration=self._min_duration
+                ),
                 ["user_id", "plays", "duration"],
             )
             if users_ok:
@@ -920,6 +949,7 @@ class WatchReport(_PluginBase):
             rng.anchor_date.isoformat(),
             user_id or "all",
             limit,
+            self._min_duration,
         )
         cached = self._cache_get(cache_key)
         if cached is not None:
@@ -951,7 +981,11 @@ class WatchReport(_PluginBase):
         ok, rows, error = self._query(
             client,
             lambda exclude: build_ranking_sql(
-                rng, user_id, exclude, exclude_items=exclude_items
+                rng,
+                user_id,
+                exclude,
+                exclude_items=exclude_items,
+                min_duration=self._min_duration,
             ),
             ["item_id", "item_type", "item_name", "plays", "duration"],
         )
@@ -985,14 +1019,22 @@ class WatchReport(_PluginBase):
             date or self._today().strftime("%Y-%m-%d"),
             week_start=self._week_start,
         )
-        cache_key = ("users", connection.name, rng.period, rng.anchor_date.isoformat())
+        cache_key = (
+            "users",
+            connection.name,
+            rng.period,
+            rng.anchor_date.isoformat(),
+            self._min_duration,
+        )
         cached = self._cache_get(cache_key)
         if cached is not None:
             return _ok(dict(cached, cached=True))
         exclude_items = self._blacklisted_item_ids(client, connection, rng, None)
         ok, rows, error = self._query(
             client,
-            lambda exclude: build_users_sql(rng, exclude, exclude_items),
+            lambda exclude: build_users_sql(
+                rng, exclude, exclude_items, min_duration=self._min_duration
+            ),
             ["user_id", "plays", "duration"],
         )
         if not ok:

@@ -22,6 +22,7 @@ const DEFAULTS = {
   default_period: 'month',
   week_start: 1,
   cache_ttl: 300,
+  min_duration: 0,
   user_mapping: '',
   black_library: '',
   show_sidebar_nav: true,
@@ -94,6 +95,13 @@ function hydrate(config) {
   const weekStart = Number(merged.week_start)
   draft.week_start = weekStart >= 1 && weekStart <= 7 ? Math.trunc(weekStart) : 1
   draft.cache_ttl = merged.cache_ttl ?? DEFAULTS.cache_ttl
+  const hasMinDuration =
+    merged.min_duration !== '' && merged.min_duration !== null && merged.min_duration !== undefined
+  const minDuration = Number(merged.min_duration)
+  draft.min_duration =
+    hasMinDuration && Number.isFinite(minDuration) && minDuration >= 0 && minDuration <= 3600
+      ? Math.trunc(minDuration)
+      : 0
   draft.user_mapping = String(merged.user_mapping ?? '')
   draft.black_library = String(merged.black_library ?? '')
   draft.show_sidebar_nav = merged.show_sidebar_nav !== false
@@ -186,6 +194,18 @@ const cacheTtlError = computed(() => {
   return ''
 })
 
+const minDurationValue = computed(() => {
+  if (draft.min_duration === '' || draft.min_duration === null || draft.min_duration === undefined) return NaN
+  const num = Number(draft.min_duration)
+  return Number.isFinite(num) ? Math.trunc(num) : NaN
+})
+
+const minDurationError = computed(() => {
+  const value = minDurationValue.value
+  if (!Number.isFinite(value) || value < 0 || value > 3600) return '请输入 0~3600 的整数'
+  return ''
+})
+
 const mappingCount = computed(() => {
   return String(draft.user_mapping || '')
     .split(/\r?\n/)
@@ -217,11 +237,16 @@ function handleSave() {
     host.notify('warning', '请先修正缓存时长的填写')
     return
   }
+  if (minDurationError.value) {
+    host.notify('warning', '请先修正最短播放时长的填写')
+    return
+  }
   if (draft.push_enabled && !draft.push_periods.length) {
     host.notify('warning', '启用推送时请至少选择一个推送周期')
     return
   }
   const ttl = Math.min(3600, Math.max(30, cacheTtlValue.value))
+  const minDuration = Math.min(3600, Math.max(0, minDurationValue.value))
   const complete = {
     ...(props.initialConfig || {}),
     enabled: Boolean(draft.enabled),
@@ -229,6 +254,7 @@ function handleSave() {
     default_period: draft.default_period,
     week_start: draft.week_start,
     cache_ttl: ttl,
+    min_duration: minDuration,
     user_mapping: String(draft.user_mapping || '').trim(),
     black_library: blackLibraries.value.join(', '),
     show_sidebar_nav: Boolean(draft.show_sidebar_nav),
@@ -399,6 +425,26 @@ onMounted(() => {
               :error-messages="cacheTtlError ? [cacheTtlError] : []"
             />
             <div class="wr-field-hint">范围 30~3600 秒，同一查询结果在缓存期内直接复用</div>
+          </div>
+          <div class="wr-field">
+            <label class="wr-field-label" for="wr-min-duration">最短播放时长</label>
+            <VTextField
+              id="wr-min-duration"
+              v-model="draft.min_duration"
+              type="number"
+              min="0"
+              max="3600"
+              step="1"
+              suffix="秒"
+              variant="outlined"
+              density="comfortable"
+              hide-details
+              :color="ACCENT"
+              :error-messages="minDurationError ? [minDurationError] : []"
+            />
+            <div class="wr-field-hint">
+              过滤只播放了很短时间的记录（误点、试看等）：0 表示不过滤，填 120 可只统计有效播放满 2 分钟以上的记录；对报告页、榜单与推送均生效
+            </div>
           </div>
         </div>
       </section>

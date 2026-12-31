@@ -99,6 +99,7 @@ def _make_plugin(handler=None, **overrides):
     plugin._default_period = "month"
     plugin._week_start = 1
     plugin._cache_ttl = 300
+    plugin._min_duration = 0
     plugin._user_mapping = {}
     plugin._black_libraries = []
     plugin._show_sidebar_nav = True
@@ -253,6 +254,26 @@ def test_build_sql_excludes_items():
     assert "ItemId NOT IN" not in agg.build_trend_sql(rng)
 
 
+def test_build_sql_min_duration():
+    """最短播放时长：大于 0 时各统计查询追加有效时长阈值，0 或负数不追加。"""
+    rng = agg.resolve_range("month", "2026-12-01")
+    filtered = (
+        agg.build_summary_sql(rng.start, rng.end, min_duration=120),
+        agg.build_trend_sql(rng, min_duration=120),
+        agg.build_heatmap_sql(rng, min_duration=120),
+        agg.build_types_sql(rng, min_duration=120),
+        agg.build_ranking_sql(rng, min_duration=120),
+        agg.build_users_sql(rng, min_duration=120),
+        agg.build_items_sql(rng, min_duration=120),
+    )
+    for sql in filtered:
+        assert "(PlayDuration - PauseDuration) >= 120" in sql
+    assert "(PlayDuration - PauseDuration) >=" not in agg.build_trend_sql(rng, min_duration=0)
+    assert "(PlayDuration - PauseDuration) >=" not in agg.build_summary_sql(
+        rng.start, rng.end, min_duration=-5
+    )
+
+
 # ------------------------------------------------------------------ 返回体解析与聚合
 
 
@@ -393,6 +414,7 @@ def test_init_plugin_parses_config():
             "default_period": "week",
             "week_start": 7,
             "cache_ttl": 5,
+            "min_duration": 120,
             "user_mapping": "warzook => warzook\n# comment\nbob -> Bob\n=x",
             "black_library": "家庭录像，音乐",
             "show_sidebar_nav": False,
@@ -403,6 +425,7 @@ def test_init_plugin_parses_config():
     assert plugin._default_period == "week"
     assert plugin._week_start == 7
     assert plugin._cache_ttl == 30  # 低于下限时夹到 30
+    assert plugin._min_duration == 120
     assert plugin._user_mapping["warzook"] == "warzook"
     assert plugin._user_mapping["bob"] == "Bob"
     assert plugin._black_libraries == ["家庭录像", "音乐"]
@@ -532,6 +555,46 @@ def test_overview_flow_and_cache():
     assert other["data"]["viewer"]["name"] == "Alice"
     assert other["data"]["viewer"]["user_id"] == "u2"  # 忽略传入的 u1
     assert other["data"]["users"] == []  # 普通用户不返回用户排行
+
+
+def test_overview_and_ranking_apply_min_duration():
+    """最短播放时长：概览与榜单的所有查询都带上阈值条件，表单默认值为 0。"""
+    calls: List[str] = []
+
+    def handler(sql: str):
+        calls.append(sql)
+        if "AS active_days" in sql:
+            return True, {
+                "colums": ["plays", "items", "active_days", "duration"],
+                "results": [[1, 1, 1, 600]],
+            }, ""
+        if "ItemId AS item_id, ItemType AS item_type, ItemName" in sql:
+            return True, {
+                "colums": ["item_id", "item_type", "item_name", "plays", "duration"],
+                "results": [["m1", "Movie", "沙丘 2", 1, 600]],
+            }, ""
+        return True, {"colums": [], "results": []}, ""
+
+    plugin = _make_plugin(handler, _min_duration=120)
+    plugin._resolve_identity = staticmethod(lambda token: ("admin", True))
+    plugin._active_connection = lambda: mod.MediaConnection(
+        name="Emby", type="emby", host="http://emby", api_key="key"
+    )
+    overview = plugin.api_overview(FakeToken(), period="month", date="2026-12-15", user="")
+    assert overview["data"]["ok"] is True
+    ranking = plugin.api_ranking(FakeToken(), period="month", date="2026-12-15", user="", limit=5)
+    assert ranking["data"]["ok"] is True
+    assert ranking["data"]["movies"][0]["title"] == "沙丘 2"
+    assert calls
+    assert all("(PlayDuration - PauseDuration) >= 120" in sql for sql in calls)
+
+    plugin.init_plugin({"enabled": True})
+    assert plugin._min_duration == 0
+    plugin.init_plugin({"enabled": True, "min_duration": -1})
+    assert plugin._min_duration == 0
+    plugin.init_plugin({"enabled": True, "min_duration": 99999})
+    assert plugin._min_duration == 3600
+    assert plugin.get_form()[1]["min_duration"] == 0
 
 
 def test_overview_unlinked_user():
