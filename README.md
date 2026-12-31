@@ -108,6 +108,7 @@ npm run build
 - **ZIP 导入**：也支持在配置页直接导入 Trakt 手动导出的历史 ZIP（`history/*.json`），可填本地文件路径或 base64 内容。
 - **分钟幂等去重**：对齐 Trakt 官方 #694（2026-03-01 起 `watched_at` 秒/毫秒统一归零），写入前截断到 UTC 分钟，以 `(media_type, item_id, watched_at[:16])` 为幂等键；Infuse 与其他 scrobbler 同一分钟重复上报会自动合并。
 - **增量同步**：首次默认回填 730 天，之后每 60 分钟同步一次；水位回退 2 分钟覆盖补记与跨分钟边界，仅在批次全部成功时推进水位；遇 429 按 `Retry-After` / `X-Ratelimit-Reset` 退避重试。播放事实落在插件本地 SQLite（`trakt.db`）。
+- **中文片名**：Trakt 公开历史只提供英文 / 原始标题，插件按条目自带的 TMDB ID 请求 TMDB `zh-CN` 元数据，把电影名、剧名与单集名替换为简体中文并缓存到 `trakt_title_cache`；查不到中文翻译时保留 Trakt 原名。对升级前已入库的英文记录，可在配置页点「补全中文片名」一键回填。
 
 ### 统计口径
 
@@ -135,6 +136,7 @@ npm run build
 | `/poster` | GET | 代理获取 TMDB 海报（`item_id`、`media_type`） |
 | `/refresh` | POST | 清除缓存 |
 | `/sync` | POST | 立即执行一次 Trakt 增量同步 |
+| `/localize` | POST | 按 TMDB 简体中文补全已入库的英文电影 / 剧集 / 单集片名 |
 | `/import_zip` | POST | 从 Trakt 导出的 ZIP 导入历史（`zip_path` 或 `zip_base64`） |
 | `/image/{token}` | GET | **匿名**读取推送用报告长图（临时令牌 1 小时内有效） |
 
@@ -149,6 +151,7 @@ npm run build
 | 同步间隔（分钟） | 60 | 定时增量同步频率，5~1440 |
 | 电影默认片长（分钟） | 120 | API / TMDB 都无片长时的电影兜底值 |
 | 单集默认片长（分钟） | 45 | API / TMDB 都无片长时的单集兜底值 |
+| 电影 / 剧集中文片名 | 开启 | 同步与导入时按 TMDB `zh-CN` 补全中文标题，无中文译名时保留原名 |
 | 排除条目（TMDB ID） | 空 | 逗号分隔，这些条目的播放记录不计入统计 |
 | ZIP 路径 / base64 导入 | - | 配置页手动导入 Trakt 导出的历史 ZIP |
 | 显示侧栏入口 | 开启 | 在侧栏「发现」分组注册全页入口 |
@@ -165,6 +168,7 @@ npm run build
 
 - 需要 **MoviePilot v3.3.6 及以上**（Vue 联邦插件运行时与侧栏导航能力）。
 - Trakt 账号资料需设为公开；免费账号只能用公开只读 API，否则 OAuth 会与 Infuse 争抢唯一的 Community App 名额。
+- 中文片名依赖 MoviePilot 已配置 TMDB API Key（`TMDB_API_KEY`）；未配置或某条目无简体中文译名时自动保留 Trakt 原名，不影响统计。
 - Trakt 的 scrobble 有约 80% 完成度门槛，配合分钟去重后「观看次数」可能略低于 Emby / Infuse 本地计数；蓝光分天看完或暂停较多时，估算时长会高于实际观看时间。
 - Trakt 公开历史只有单个账号视角，没有本地片源、音乐类型与多用户维度；包含多年历史，环比与月 / 年报告首日即有数据。
 - 长图渲染依赖 Pillow 与内置开源字体 **Noto Sans SC**（`plugins.v3/traktreport/res/NotoSansSC-VF.ttf`，SIL OFL 1.1，许可见同目录 `OFL.txt`）。

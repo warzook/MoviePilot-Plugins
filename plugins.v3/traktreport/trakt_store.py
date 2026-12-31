@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .trakt_client import to_local_str, utc_iso
+from .trakt_i18n import has_cjk
 
 _DEFAULT_MOVIE_RUNTIME = 120
 _DEFAULT_EPISODE_RUNTIME = 45
@@ -65,6 +66,12 @@ CREATE TABLE IF NOT EXISTS trakt_meta_cache (
     cache_key       TEXT PRIMARY KEY,
     runtime_minutes INTEGER,
     poster_path     TEXT,
+    fetched_at      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS trakt_title_cache (
+    cache_key       TEXT PRIMARY KEY,
+    title_text      TEXT NOT NULL,
     fetched_at      TEXT NOT NULL
 );
 """
@@ -167,17 +174,24 @@ class TraktStore:
         rows: Iterable[Dict[str, Any]],
         source: str = "api",
         runtime_resolver: Optional[Callable[[str, Optional[int], Optional[int], Optional[int]], Optional[int]]] = None,
+        title_resolver: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
     ) -> int:
         """把标准化历史行按分钟幂等键写入，返回实际新增条数。"""
         inserted = 0
         synced_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         with self._lock, self._connection() as conn:
-            for row in rows or []:
+            for raw_row in rows or []:
+                row = dict(raw_row)
                 watched_at_utc = utc_minute(row.get("watched_at_utc"))
                 watched_at_local = to_local_str(watched_at_utc, self.tz_name)
                 if not watched_at_utc or not watched_at_local:
                     continue
                 key = dedupe_key_of(dict(row, watched_at_utc=watched_at_utc))
+                if title_resolver:
+                    try:
+                        row.update(title_resolver(row))
+                    except Exception:
+                        pass
                 minutes, duration_source = self._resolve_runtime(conn, row, runtime_resolver)
                 cursor = conn.execute(
                     "INSERT OR IGNORE INTO trakt_play ("
@@ -353,6 +367,67 @@ class TraktStore:
                 ),
             )
 
+    def get_title_cache(self, cache_key: str) -> Optional[str]:
+        """读取已缓存的中文标题。"""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT title_text FROM trakt_title_cache WHERE cache_key = ?",
+                (str(cache_key),),
+            ).fetchone()
+        return str(row["title_text"]) if row and row["title_text"] else None
+
+    def set_title_cache(self, cache_key: str, title_text: str) -> None:
+        """缓存命中的中文标题，避免重复请求 TMDB。"""
+        text = str(title_text or "").strip()
+        if not text:
+            return
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO trakt_title_cache(cache_key, title_text, fetched_at) "
+                "VALUES (?, ?, ?)",
+                (str(cache_key), text, datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
+            )
+
+    def localize_existing(
+        self, title_resolver: Callable[[Dict[str, Any]], Dict[str, Any]]
+    ) -> int:
+        """对已入库但仍是英文标题的记录补全中文名，返回实际更新条数。"""
+        if not title_resolver:
+            return 0
+        with self._lock:
+            with self._connection() as conn:
+                rows = [
+                    dict(row)
+                    for row in conn.execute("SELECT * FROM trakt_play").fetchall()
+                    if not has_cjk(row["title"] or "")
+                ]
+            updated = 0
+            changed: List[Tuple[str, str, str, str]] = []
+            for row in rows:
+                try:
+                    fixed = title_resolver(row)
+                except Exception:
+                    continue
+                title = str(fixed.get("title") or row["title"] or "")
+                item_name = str(fixed.get("item_name") or row["item_name"] or "")
+                episode_title = fixed.get("episode_title")
+                if (
+                    title == (row["title"] or "")
+                    and item_name == (row["item_name"] or "")
+                    and (episode_title or None) == (row["episode_title"] or None)
+                ):
+                    continue
+                changed.append((title, item_name, episode_title, row["dedupe_key"]))
+            if changed:
+                with self._connection() as conn:
+                    conn.executemany(
+                        "UPDATE trakt_play SET title = ?, item_name = ?, episode_title = ? "
+                        "WHERE dedupe_key = ?",
+                        changed,
+                    )
+                updated = len(changed)
+        return updated
+
     def sync_from_client(
         self,
         client: Any,
@@ -361,6 +436,7 @@ class TraktStore:
         backfill_days: int = 730,
         overlap_minutes: int = _OVERLAP_MINUTES,
         runtime_resolver: Optional[Callable[[str, Optional[int], Optional[int], Optional[int]], Optional[int]]] = None,
+        title_resolver: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> Dict[str, Any]:
         """
@@ -398,7 +474,10 @@ class TraktStore:
                         media_type, start_at=start_at, page=page
                     )
                     inserted += self.upsert_rows(
-                        rows, source="api", runtime_resolver=runtime_resolver
+                        rows,
+                        source="api",
+                        runtime_resolver=runtime_resolver,
+                        title_resolver=title_resolver,
                     )
                     for row in rows:
                         candidate = utc_minute(row.get("watched_at_utc"))

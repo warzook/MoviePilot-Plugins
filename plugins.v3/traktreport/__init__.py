@@ -58,6 +58,7 @@ from .notify import (
     normalize_push_hour,
 )
 from .trakt_client import TraktPublicClient, parse_export_zip
+from .trakt_i18n import TitleLocalizer
 from .trakt_store import TraktStore
 
 _DEFAULT_CACHE_TTL = 300
@@ -92,9 +93,9 @@ class TraktReport(_PluginBase):
     plugin_desc = "独立读取 Trakt 公开观看历史，生成日/周/月/年报告与推送，不影响现有观影报告插件。"
     plugin_icon = (
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
-        "main/icons/watchreport.png"
+        "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.0"
+    plugin_version = "0.1.1"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -107,6 +108,7 @@ class TraktReport(_PluginBase):
     _sync_interval: int = _DEFAULT_SYNC_INTERVAL
     _default_movie_runtime: int = 120
     _default_episode_runtime: int = 45
+    _localize_titles: bool = True
     _exclude_items: List[str] = []
     _default_period: str = "month"
     _week_start: int = 1
@@ -141,6 +143,7 @@ class TraktReport(_PluginBase):
         self._sync_interval = _DEFAULT_SYNC_INTERVAL
         self._default_movie_runtime = 120
         self._default_episode_runtime = 45
+        self._localize_titles = True
         self._exclude_items = []
         self._default_period = "month"
         self._week_start = 1
@@ -169,6 +172,7 @@ class TraktReport(_PluginBase):
         self._default_episode_runtime = _clamp_int(
             config.get("default_episode_runtime"), 1, 300, 45
         )
+        self._localize_titles = bool(config.get("localize_titles", True))
         raw_exclude = config.get("exclude_items") or ""
         if isinstance(raw_exclude, (list, tuple)):
             self._exclude_items = [str(item).strip() for item in raw_exclude if str(item).strip()]
@@ -213,6 +217,7 @@ class TraktReport(_PluginBase):
                 "trakt_sync_interval": _DEFAULT_SYNC_INTERVAL,
                 "default_movie_runtime": 120,
                 "default_episode_runtime": 45,
+                "localize_titles": True,
                 "exclude_items": "",
                 "default_period": "month",
                 "week_start": 1,
@@ -331,6 +336,13 @@ class TraktReport(_PluginBase):
                 "summary": "立即执行一次 Trakt 增量同步",
             },
             {
+                "path": "/localize",
+                "endpoint": self.api_localize,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "按 TMDB 简体中文补全已入库的英文片名",
+            },
+            {
                 "path": "/import_zip",
                 "endpoint": self.api_import_zip,
                 "methods": ["POST"],
@@ -417,20 +429,23 @@ class TraktReport(_PluginBase):
         """构造公开只读 Trakt 客户端。"""
         return TraktPublicClient(self._trakt_client_id, self._trakt_username)
 
-    def _tmdb_get(self, path: str) -> Optional[Dict[str, Any]]:
-        """按需读取 TMDB 元数据（片长与海报路径），失败静默降级。"""
+    def _tmdb_get(
+        self, path: str, params: Optional[Dict[str, Any]] = None
+    ) -> Optional[Dict[str, Any]]:
+        """按需读取 TMDB 元数据（片长、海报路径与中文标题），失败静默降级。"""
         api_key = str(getattr(settings, "TMDB_API_KEY", "") or "").strip()
         if not api_key:
             return None
         domain = str(getattr(settings, "TMDB_API_DOMAIN", "api.themoviedb.org") or "api.themoviedb.org")
         url = f"https://{domain.strip('/')}/3{path}"
+        query = {"api_key": api_key}
+        if params:
+            query.update(params)
         response = None
         try:
             from app.sdk.network import RequestUtils
 
-            response = RequestUtils(timeout=6.0).get_res(
-                url=url, params={"api_key": api_key}
-            )
+            response = RequestUtils(timeout=6.0).get_res(url=url, params=query)
             if response is None or response.status_code != 200:
                 return None
             payload = response.json()
@@ -461,6 +476,17 @@ class TraktReport(_PluginBase):
         minutes = detail.get("runtime") if detail else None
         return int(minutes) if minutes else None
 
+    def _title_resolver(self):
+        """返回按 TMDB zh-CN 补全电影/剧集/单集中文名的解析器；关闭时返回 None。"""
+        if not self._localize_titles:
+            return None
+        store = self._store()
+        return TitleLocalizer(
+            self._tmdb_get,
+            cache_get=store.get_title_cache,
+            cache_set=store.set_title_cache,
+        ).localize
+
     def _sync(self, force: bool = False) -> Dict[str, Any]:
         """执行一次增量同步；成功后清理报告缓存。"""
         if not self._enabled or not self._trakt_username or not self._trakt_client_id:
@@ -471,6 +497,7 @@ class TraktReport(_PluginBase):
                 self._trakt_username,
                 backfill_days=0 if force else self._backfill_days,
                 runtime_resolver=self._runtime_resolver,
+                title_resolver=self._title_resolver(),
             )
             if result.get("ok"):
                 self._clear_cache()
@@ -481,7 +508,9 @@ class TraktReport(_PluginBase):
         rows = parse_export_zip(data)
         if not rows:
             return {"ok": False, "inserted": 0, "error": "未在 ZIP 中找到可用的 Trakt 观看历史 JSON"}
-        inserted = self._store().upsert_rows(rows, source="zip")
+        inserted = self._store().upsert_rows(
+            rows, source="zip", title_resolver=self._title_resolver()
+        )
         max_at = self._store().max_watched_at()
         if max_at:
             self._store().save_state(
@@ -737,6 +766,22 @@ class TraktReport(_PluginBase):
         self._resolve_identity(token)
         result = self._sync()
         return _ok(result, "" if result.get("ok") else str(result.get("error") or "同步失败"))
+
+    def api_localize(
+        self, token: Annotated[TokenPayload, Depends(verify_token)]
+    ) -> Dict[str, Any]:
+        """按 TMDB 简体中文补全已入库的英文电影/剧集/单集名称。"""
+        self._resolve_identity(token)
+        store = self._store()
+        resolver = TitleLocalizer(
+            self._tmdb_get,
+            cache_get=store.get_title_cache,
+            cache_set=store.set_title_cache,
+        ).localize
+        updated = store.localize_existing(resolver)
+        if updated:
+            self._clear_cache()
+        return _ok({"ok": True, "updated": updated})
 
     def api_import_zip(
         self,

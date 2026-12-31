@@ -24,6 +24,7 @@ const DEFAULTS = {
   trakt_sync_interval: 60,
   default_movie_runtime: 120,
   default_episode_runtime: 45,
+  localize_titles: true,
   exclude_items: '',
   default_period: 'month',
   week_start: 1,
@@ -67,6 +68,7 @@ const WEEK_DAYS = [
 
 const draft = reactive({ ...DEFAULTS, push_periods: ['week'] })
 const syncing = ref(false)
+const localizing = ref(false)
 const importing = ref(false)
 const zipInput = ref('')
 const syncState = ref(null)
@@ -87,6 +89,7 @@ function hydrate(config) {
   draft.trakt_sync_interval = Math.min(1440, Math.max(5, Number(merged.trakt_sync_interval ?? 60) || 60))
   draft.default_movie_runtime = Math.min(600, Math.max(1, Number(merged.default_movie_runtime ?? 120) || 120))
   draft.default_episode_runtime = Math.min(300, Math.max(1, Number(merged.default_episode_runtime ?? 45) || 45))
+  draft.localize_titles = merged.localize_titles !== false
   draft.exclude_items = String(merged.exclude_items ?? '')
   draft.default_period = PERIODS.some(item => item.value === merged.default_period)
     ? merged.default_period
@@ -168,6 +171,20 @@ async function runSync() {
   }
 }
 
+async function runLocalize() {
+  if (localizing.value) return
+  localizing.value = true
+  try {
+    const result = host.unwrap(await host.apiPost('localize'))
+    const updated = result?.updated ?? 0
+    host.notify('success', updated ? `已补全 ${updated} 条中文片名` : '暂无需要补全的英文片名')
+  } catch (error) {
+    host.notify('warning', error?.message || '补全中文片名失败')
+  } finally {
+    localizing.value = false
+  }
+}
+
 async function importZip() {
   const text = String(zipInput.value || '').trim()
   if (!text || importing.value) {
@@ -213,6 +230,7 @@ function handleSave() {
     trakt_sync_interval: Math.trunc(Number(draft.trakt_sync_interval) || 60),
     default_movie_runtime: Math.trunc(Number(draft.default_movie_runtime) || 120),
     default_episode_runtime: Math.trunc(Number(draft.default_episode_runtime) || 45),
+    localize_titles: Boolean(draft.localize_titles),
     exclude_items: String(draft.exclude_items || '').trim(),
     default_period: draft.default_period,
     week_start: draft.week_start,
@@ -342,6 +360,9 @@ onMounted(() => {
           <button type="button" class="wr-btn wr-btn--line" :disabled="syncing || !credentialsReady" @click="runSync">
             <span>{{ syncing ? '同步中…' : '立即同步' }}</span>
           </button>
+          <button type="button" class="wr-btn wr-btn--line" :disabled="localizing || !(syncState?.total_rows > 0)" @click="runLocalize">
+            <span>{{ localizing ? '补全中…' : '补全中文片名' }}</span>
+          </button>
           <span class="wr-field-hint">先保存设置，或从 Trakt 网页导出 ZIP 后导入打底</span>
         </div>
       </section>
@@ -435,6 +456,13 @@ onMounted(() => {
             :color="ACCENT"
           />
           <div class="wr-field-hint">电影或剧集的数字 TMDB ID；Trakt 无媒体库概念，按条目过滤</div>
+        </div>
+        <div class="wr-option" style="margin-top: 14px;">
+          <div class="wr-option-text">
+            <div class="wr-option-label">电影 / 剧集中文片名</div>
+            <div class="wr-option-hint">同步与导入时按 TMDB 简体中文补全 Trakt 英文标题，查不到中文时保留原名；已入库记录可用上方「补全中文片名」回填</div>
+          </div>
+          <VSwitch v-model="draft.localize_titles" :color="ACCENT" hide-details density="compact" />
         </div>
       </section>
 

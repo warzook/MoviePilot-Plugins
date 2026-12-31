@@ -35,6 +35,7 @@ from traktreport.trakt_client import (  # noqa: E402
     to_local_str,
     utc_iso,
 )
+from traktreport.trakt_i18n import TitleLocalizer  # noqa: E402
 from traktreport.trakt_store import TraktStore, dedupe_key_of  # noqa: E402
 
 
@@ -259,6 +260,99 @@ class TestAggregation(unittest.TestCase):
             aggregate_ranking(rows, 3),
         )
         self.assertIn("按片长估算", content.blocks[0].text)
+
+
+class TestTitleLocalization(unittest.TestCase):
+    """Trakt 英文标题经 TMDB zh-CN 元数据中文化的测试。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = TraktStore(Path(self.tmp.name) / "trakt.db", tz_name="Asia/Shanghai")
+        self.calls = []
+        self.responses = {
+            "/movie/550": {"title": "搏击俱乐部"},
+            "/movie/999": {"title": "Fallback English Title"},
+            "/tv/1396": {"name": "绝命毒师"},
+            "/tv/1396/season/1/episode/1": {"name": "试播集"},
+            "/tv/1396/season/1/episode/2": {"name": "袋子里的猫"},
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _tmdb_get(self, path, params=None):
+        self.calls.append((path, params))
+        return self.responses.get(path)
+
+    def _localizer(self):
+        return TitleLocalizer(
+            self._tmdb_get,
+            cache_get=self.store.get_title_cache,
+            cache_set=self.store.set_title_cache,
+        )
+
+    def test_localizer_movie_and_episode_with_cache_and_fallback(self):
+        localizer = self._localizer()
+        movie = normalize_entry(_movie_entry(1, "2026-12-29T10:00:00.000Z"), "movie")
+        fixed_movie = localizer.localize(movie)
+        self.assertEqual(fixed_movie["title"], "搏击俱乐部")
+        self.assertEqual(fixed_movie["item_name"], "搏击俱乐部 (1999)")
+        self.assertEqual(self.calls[0][1], {"language": "zh-CN"})
+
+        unknown = normalize_entry(
+            _movie_entry(2, "2026-12-29T10:30:00.000Z", tmdb_id=999, title="Original English"),
+            "movie",
+        )
+        self.assertEqual(localizer.localize(unknown)["title"], "Original English")
+
+        episode = normalize_entry(
+            _episode_entry(3, "2026-12-29T11:00:00.000Z", season=1, number=1), "episode"
+        )
+        fixed_ep = localizer.localize(episode)
+        self.assertEqual(fixed_ep["title"], "绝命毒师")
+        self.assertEqual(fixed_ep["item_name"], "绝命毒师 - S01E01 - 试播集")
+        self.assertEqual(fixed_ep["episode_title"], "试播集")
+
+        before = len(self.calls)
+        self.assertEqual(localizer.localize(episode)["item_name"], fixed_ep["item_name"])
+        self.assertEqual(len(self.calls), before)
+        self.assertEqual(self.store.get_title_cache("tv:1396"), "绝命毒师")
+
+    def test_localize_existing_rows_and_ranking(self):
+        rows = [
+            normalize_entry(_movie_entry(1, "2026-12-29T10:00:00.000Z"), "movie"),
+            normalize_entry(_episode_entry(2, "2026-12-29T11:00:00.000Z", season=1, number=1), "episode"),
+            normalize_entry(_episode_entry(3, "2026-12-29T12:00:00.000Z", season=1, number=2), "episode"),
+        ]
+        self.store.upsert_rows(rows)
+        self.assertEqual(
+            [row["item_name"] for row in self.store.load_rows()],
+            [
+                "Fight Club (1999)",
+                "Breaking Bad - S01E01 - Cat's in the Bag...",
+                "Breaking Bad - S01E02 - Cat's in the Bag...",
+            ],
+        )
+        localizer = self._localizer()
+        updated = self.store.localize_existing(localizer.localize)
+        self.assertEqual(updated, 3)
+        self.assertEqual(self.store.localize_existing(self._localizer().localize), 0)
+
+        loaded = self.store.load_rows()
+        self.assertEqual(loaded[0]["item_name"], "搏击俱乐部 (1999)")
+        self.assertEqual(loaded[1]["item_name"], "绝命毒师 - S01E01 - 试播集")
+        self.assertEqual(loaded[2]["item_name"], "绝命毒师 - S01E02 - 袋子里的猫")
+
+        ranked = aggregate_ranking(loaded, limit=5)
+        self.assertEqual(ranked["tvs"][0]["title"], "绝命毒师")
+        self.assertEqual(ranked["tvs"][0]["plays"], 2)
+        self.assertEqual(ranked["movies"][0]["title"], "搏击俱乐部 (1999)")
+
+    def test_upsert_applies_title_resolver_on_write(self):
+        row = normalize_entry(_movie_entry(4, "2026-12-29T13:00:00.000Z"), "movie")
+        inserted = self.store.upsert_rows([row], title_resolver=self._localizer().localize)
+        self.assertEqual(inserted, 1)
+        self.assertEqual(self.store.load_rows()[0]["item_name"], "搏击俱乐部 (1999)")
 
 
 if __name__ == "__main__":
