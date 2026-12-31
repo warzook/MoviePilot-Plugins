@@ -14,7 +14,7 @@ const props = defineProps({
 const emit = defineEmits(['save', 'close', 'switch', 'layout'])
 
 const host = usePluginHost(props)
-const ACCENT = '#00C8C8'
+const accent = computed(() => (host.isDark.value ? '#FF5A60' : '#ED1C24'))
 
 const DEFAULTS = {
   enabled: false,
@@ -272,7 +272,7 @@ onMounted(() => {
         </div>
       </div>
       <div class="wr-topbar-actions">
-        <button type="button" class="wr-btn wr-btn--line" @click="emit('switch')">
+        <button type="button" class="wr-btn wr-btn--line wr-btn--collapse" @click="emit('switch')">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M3 3v18h18" />
             <path d="M7 14l4-4 3 3 5-6" />
@@ -306,14 +306,14 @@ onMounted(() => {
               <div class="wr-option-label">启用插件</div>
               <div class="wr-option-hint">关闭后侧栏入口隐藏，定时同步与推送暂停</div>
             </div>
-            <VSwitch v-model="draft.enabled" :color="ACCENT" hide-details density="compact" />
+            <VSwitch v-model="draft.enabled" :color="accent" hide-details density="compact" />
           </div>
           <div class="wr-option">
             <div class="wr-option-text">
               <div class="wr-option-label">显示侧栏入口</div>
               <div class="wr-option-hint">在 MoviePilot 主界面侧栏「发现」分组注册全页入口</div>
             </div>
-            <VSwitch v-model="draft.show_sidebar_nav" :color="ACCENT" hide-details density="compact" />
+            <VSwitch v-model="draft.show_sidebar_nav" :color="accent" hide-details density="compact" />
           </div>
         </div>
       </section>
@@ -335,7 +335,7 @@ onMounted(() => {
               density="comfortable"
               hide-details
               spellcheck="false"
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">需在 Trakt 设置中把个人资料设为公开</div>
           </div>
@@ -349,7 +349,7 @@ onMounted(() => {
               density="comfortable"
               hide-details
               spellcheck="false"
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">免费创建，无需 Client Secret 与 VIP</div>
           </div>
@@ -390,7 +390,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">0 表示全量回填；默认回填近 2 年</div>
           </div>
@@ -407,7 +407,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">每次按上次水位回退 2 分钟增量拉取，自动去重</div>
           </div>
@@ -424,7 +424,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">Trakt 与 TMDB 均无片长时的回退值</div>
           </div>
@@ -441,7 +441,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">单集通常不返回片长，优先查本地/TMDB 再回退</div>
           </div>
@@ -456,7 +456,7 @@ onMounted(() => {
             density="comfortable"
             hide-details
             spellcheck="false"
-            :color="ACCENT"
+            :color="accent"
           />
           <div class="wr-field-hint">电影或剧集的数字 TMDB ID；Trakt 无媒体库概念，按条目过滤</div>
         </div>
@@ -465,14 +465,14 @@ onMounted(() => {
             <div class="wr-option-label">电影 / 剧集中文片名</div>
             <div class="wr-option-hint">按 TMDB 简体中文补全 Trakt 英文标题，查不到中文时保留原名；升级后首次打开报告、插件启动、同步或导入时会自动回填旧记录，也可用上方「补全中文片名」手动触发</div>
           </div>
-          <VSwitch v-model="draft.localize_titles" :color="ACCENT" hide-details density="compact" />
+          <VSwitch v-model="draft.localize_titles" :color="accent" hide-details density="compact" />
         </div>
         <div class="wr-option" style="margin-top: 14px;">
           <div class="wr-option-text">
             <div class="wr-option-label">预热海报缓存</div>
             <div class="wr-option-hint">同步或导入后在后台预取最近 30 天与默认周期榜单的 TMDB 海报并落盘缓存，打开报告页时不再逐张等待；关闭后仅按需获取</div>
           </div>
-          <VSwitch v-model="draft.prewarm_posters" :color="ACCENT" hide-details density="compact" />
+          <VSwitch v-model="draft.prewarm_posters" :color="accent" hide-details density="compact" />
         </div>
       </section>
 
@@ -492,7 +492,7 @@ onMounted(() => {
             density="comfortable"
             hide-details
             spellcheck="false"
-            :color="ACCENT"
+            :color="accent"
           />
         </div>
         <div class="wr-push-actions">
@@ -521,7 +521,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
           </div>
           <div class="wr-field">
@@ -535,7 +535,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
           </div>
           <div class="wr-field">
@@ -551,7 +551,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
               :error-messages="cacheTtlError ? [cacheTtlError] : []"
             />
           </div>
@@ -570,14 +570,14 @@ onMounted(() => {
               <div class="wr-option-label">启用定时推送</div>
               <div class="wr-option-hint">推送刚结束的上一周期；推送前会自动执行一次轻量同步补齐数据</div>
             </div>
-            <VSwitch v-model="draft.push_enabled" :color="ACCENT" hide-details density="compact" />
+            <VSwitch v-model="draft.push_enabled" :color="accent" hide-details density="compact" />
           </div>
           <div class="wr-option">
             <div class="wr-option-text">
               <div class="wr-option-label">附带完整报告长图</div>
               <div class="wr-option-hint">需配置外网访问地址；生成失败时自动退回文字推送</div>
             </div>
-            <VSwitch v-model="draft.push_image" :color="ACCENT" hide-details density="compact" />
+            <VSwitch v-model="draft.push_image" :color="accent" hide-details density="compact" />
           </div>
           <div class="wr-option">
             <div class="wr-option-text">
@@ -586,7 +586,7 @@ onMounted(() => {
             </div>
             <VSwitch
               v-model="draft.push_compact"
-              :color="ACCENT"
+              :color="accent"
               :disabled="!draft.push_image"
               hide-details
               density="compact"
@@ -625,7 +625,7 @@ onMounted(() => {
               variant="outlined"
               density="comfortable"
               hide-details
-              :color="ACCENT"
+              :color="accent"
             />
             <div class="wr-field-hint">按系统时区在整点推送</div>
           </div>
@@ -641,7 +641,7 @@ onMounted(() => {
     </div>
 
     <footer class="wr-sticky-footer">
-      <button type="button" class="wr-btn wr-btn--line" @click="emit('switch')">
+      <button type="button" class="wr-btn wr-btn--line wr-btn--collapse" @click="emit('switch')">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 3v18h18" />
           <path d="M7 14l4-4 3 3 5-6" />
@@ -664,14 +664,20 @@ onMounted(() => {
 
 <style scoped>
 .wr-config {
-  --wr-bg: #f5f7f9;
+  --wr-bg: #f4f6f8;
+  --wr-glass: rgba(244, 246, 248, 0.86);
   --wr-card: #ffffff;
-  --wr-border: rgba(16, 24, 32, 0.09);
-  --wr-text: #16202a;
-  --wr-muted: rgba(22, 32, 42, 0.58);
-  --wr-accent: #00c8c8;
-  --wr-accent-soft: rgba(0, 200, 200, 0.12);
-  --wr-shadow: 0 1px 2px rgba(16, 24, 32, 0.04), 0 8px 24px rgba(16, 24, 32, 0.04);
+  --wr-border: #e3e9ee;
+  --wr-border-strong: #d2dae1;
+  --wr-text: #10212b;
+  --wr-muted: #5e6c79;
+  --wr-accent: #ed1c24;
+  --wr-accent-strong: #c9141b;
+  --wr-accent-fill: #c9141b;
+  --wr-accent-soft: rgba(237, 28, 36, 0.09);
+  --wr-on-accent: #ffffff;
+  --wr-warn: #b26a00;
+  --wr-shadow: 0 1px 2px rgba(16, 33, 43, 0.04), 0 12px 30px -20px rgba(16, 33, 43, 0.28);
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -680,13 +686,21 @@ onMounted(() => {
   color: var(--wr-text);
   font-family: inherit;
 }
+/* 暗色 · 透明玻璃：与报告页侧栏一致，根背景透明透出宿主背景，卡片用低透明度白色叠加 */
 .wr-config.wr-dark {
-  --wr-bg: #10161c;
-  --wr-card: #171f27;
-  --wr-border: rgba(255, 255, 255, 0.09);
-  --wr-text: #e8eef3;
-  --wr-muted: rgba(232, 238, 243, 0.58);
-  --wr-accent-soft: rgba(0, 200, 200, 0.16);
+  --wr-bg: transparent;
+  --wr-glass: rgba(11, 13, 17, 0.55);
+  --wr-card: rgba(255, 255, 255, 0.055);
+  --wr-border: rgba(255, 255, 255, 0.1);
+  --wr-border-strong: rgba(255, 255, 255, 0.18);
+  --wr-text: #eef5f4;
+  --wr-muted: rgba(238, 245, 244, 0.62);
+  --wr-accent: #ff5a60;
+  --wr-accent-strong: #ff5a60;
+  --wr-accent-fill: #ff5a60;
+  --wr-accent-soft: rgba(237, 28, 36, 0.2);
+  --wr-on-accent: #24090b;
+  --wr-warn: #ffb84d;
   --wr-shadow: none;
 }
 .wr-config *,
@@ -704,7 +718,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 20px;
-  background: color-mix(in srgb, var(--wr-bg) 88%, transparent);
+  background: var(--wr-glass);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--wr-border);
 }
@@ -721,7 +735,7 @@ onMounted(() => {
   height: 38px;
   border-radius: 11px;
   background: var(--wr-accent-soft);
-  color: var(--wr-accent);
+  color: var(--wr-accent-strong);
   flex: none;
 }
 .wr-brand-text {
@@ -772,20 +786,21 @@ onMounted(() => {
   color: var(--wr-text);
 }
 .wr-btn--line:hover {
-  border-color: var(--wr-accent);
-  color: var(--wr-accent);
+  border-color: var(--wr-accent-strong);
+  color: var(--wr-accent-strong);
+  background: var(--wr-accent-soft);
 }
 .wr-btn--icon {
   width: 36px;
   padding: 0;
 }
 .wr-btn--primary {
-  background: var(--wr-accent);
-  border-color: var(--wr-accent);
-  color: #04292b;
+  background: var(--wr-accent-fill);
+  border-color: var(--wr-accent-fill);
+  color: var(--wr-on-accent);
 }
 .wr-btn--primary:hover {
-  filter: brightness(1.05);
+  filter: brightness(1.06);
 }
 .wr-btn:disabled {
   opacity: 0.55;
@@ -799,8 +814,9 @@ onMounted(() => {
   gap: 10px;
   margin-top: 14px;
 }
-.wr-btn:focus-visible {
-  outline: 2px solid var(--wr-accent);
+.wr-btn:focus-visible,
+.wr-server-chip:focus-visible {
+  outline: 2px solid var(--wr-accent-strong);
   outline-offset: 2px;
 }
 
@@ -883,7 +899,7 @@ onMounted(() => {
   line-height: 1.5;
 }
 .wr-field-hint--warn {
-  color: #d97706;
+  color: var(--wr-warn);
 }
 .wr-server-list {
   display: flex;
@@ -907,12 +923,12 @@ onMounted(() => {
   transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 .wr-server-chip:hover {
-  border-color: var(--wr-accent);
+  border-color: var(--wr-accent-strong);
 }
 .wr-server-chip.active {
-  border-color: var(--wr-accent);
+  border-color: var(--wr-accent-strong);
   background: var(--wr-accent-soft);
-  color: var(--wr-accent);
+  color: var(--wr-accent-strong);
 }
 .wr-server-dot {
   width: 7px;
@@ -941,7 +957,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   padding: 12px 20px;
-  background: color-mix(in srgb, var(--wr-bg) 90%, transparent);
+  background: var(--wr-glass);
   backdrop-filter: blur(10px);
   border-top: 1px solid var(--wr-border);
 }
@@ -964,19 +980,13 @@ onMounted(() => {
   .wr-sticky-footer {
     padding: 10px 12px;
   }
-  .wr-btn--line span {
-    display: none;
-  }
-  .wr-btn--line {
+  /* 只折叠带图标的按钮；纯文字按钮（立即同步、补全中文片名、导入 ZIP）保持可读 */
+  .wr-btn--collapse {
     width: 36px;
     padding: 0;
   }
-  .wr-footer-right .wr-btn--line {
-    width: auto;
-    padding: 0 14px;
-  }
-  .wr-footer-right .wr-btn--line span {
-    display: inline;
+  .wr-btn--collapse span {
+    display: none;
   }
 }
 @media (prefers-reduced-motion: reduce) {

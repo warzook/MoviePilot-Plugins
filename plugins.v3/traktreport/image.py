@@ -55,14 +55,14 @@ COMPACT_W = 1200
 COMPACT_H = 675
 COMPACT_PAD = 56
 
-ACCENT = (0, 200, 200)
-ACCENT_BRIGHT = (75, 227, 193)
+ACCENT = (255, 90, 96)
+ACCENT_BRIGHT = (255, 138, 142)
 TEXT = (238, 247, 245)
 TYPE_COLORS: Tuple[Tuple[int, int, int], ...] = (
-    (0, 200, 200),
+    (255, 90, 96),
+    (255, 184, 77),
+    (167, 155, 255),
     (79, 168, 255),
-    (176, 92, 224),
-    (240, 166, 74),
 )
 
 DEFAULT_FONT_PATH = Path(__file__).resolve().parent / "res" / "NotoSansSC-VF.ttf"
@@ -717,7 +717,8 @@ class ReportImageRenderer:
                     fill=color,
                 )
                 if is_max:
-                    label = format_duration_short(value)
+                    # trend_duration 实际承载的是分桶观看次数（见 build_report_image_data）
+                    label = f"{_to_int(value)} 次"
                     label_font = self.font(13, 600)
                     label_w = label_font.getlength(label)
                     draw.text(

@@ -104,7 +104,7 @@ class TraktReport(_PluginBase):
         "https://raw.githubusercontent.com/warzook/MoviePilot-Plugins/"
         "main/icons/traktreport.png"
     )
-    plugin_version = "0.1.4"
+    plugin_version = "0.1.5"
     plugin_author = "warzook"
     plugin_config_prefix = "traktreport_"
     plugin_order = 41
@@ -856,6 +856,9 @@ class TraktReport(_PluginBase):
         self._resolve_identity(token)
         ready = bool(self._enabled and self._trakt_username and self._trakt_client_id)
         state = self._store().get_state(self._trakt_username or "trakt") if ready else {}
+        coverage_start, coverage_end = (
+            self._store().watched_date_bounds() if ready else ("", "")
+        )
         return _ok(
             {
                 "enabled": self._enabled,
@@ -877,6 +880,8 @@ class TraktReport(_PluginBase):
                     "backfill_done": bool(state.get("backfill_done")),
                     "total_rows": state.get("total_rows", 0),
                 },
+                "coverage": {"start": coverage_start, "end": coverage_end},
+                "sync_interval": self._sync_interval,
                 "default_period": self._default_period,
                 "week_start": self._week_start,
                 "today": self._today().strftime("%Y-%m-%d"),

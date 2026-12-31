@@ -357,6 +357,17 @@ class TraktStore:
             row = conn.execute("SELECT MAX(watched_at_utc) AS max_at FROM trakt_play").fetchone()
         return str(row["max_at"] or "") if row else ""
 
+    def watched_date_bounds(self) -> Tuple[str, str]:
+        """返回已落库记录的本地日期范围（YYYY-MM-DD），供报告页展示覆盖区间。"""
+        with self._lock, self._connection() as conn:
+            row = conn.execute(
+                "SELECT MIN(substr(watched_at_local, 1, 10)) AS min_d, "
+                "MAX(substr(watched_at_local, 1, 10)) AS max_d FROM trakt_play"
+            ).fetchone()
+        if not row:
+            return "", ""
+        return str(row["min_d"] or ""), str(row["max_d"] or "")
+
     def set_meta_cache(self, cache_key: str, *, runtime_minutes: Optional[int] = None, poster_path: Optional[str] = None) -> None:
         """缓存条目片长或海报路径；只更新非空字段，避免互相覆盖。"""
         with self._lock, self._connection() as conn:

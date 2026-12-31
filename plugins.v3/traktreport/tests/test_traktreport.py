@@ -167,6 +167,15 @@ class TestTraktStore(unittest.TestCase):
         self.assertEqual(loaded[0]["duration_source"], "nominal_default")
         self.assertEqual(loaded[0]["ItemType"], "Episode")
 
+    def test_watched_date_bounds(self):
+        self.assertEqual(self.store.watched_date_bounds(), ("", ""))
+        rows = [
+            normalize_entry(_movie_entry(1, "2026-12-29T10:34:12.000Z"), "movie"),
+            normalize_entry(_movie_entry(2, "2026-12-31T16:20:00.000Z"), "movie"),
+        ]
+        self.store.upsert_rows(rows)
+        self.assertEqual(self.store.watched_date_bounds(), ("2026-12-29", "2027-01-01"))
+
     def test_meta_cache_keeps_runtime_and_poster_path(self):
         self.store.set_meta_cache("movie:550", runtime_minutes=139)
         self.store.set_meta_cache("movie:550", poster_path="/poster.jpg")
