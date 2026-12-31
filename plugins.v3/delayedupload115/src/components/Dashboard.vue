@@ -51,20 +51,22 @@ const subtitle = computed(() => {
 
 const metrics = computed(() => {
   const m = state.value?.metrics || {}
-  return [
+  const items = [
     {
       key: 'today',
       label: '今日成功',
       value: m.today_uploaded ?? 0,
       tone: 'success',
       note: m.today_uploaded_size || '按最近记录统计',
+      hint: '',
     },
     {
       key: 'pending',
       label: '待上传',
       value: m.pending ?? 0,
       tone: 'info',
-      note: [m.pending_size, m.pending_note].filter(Boolean).join(' · ') || '暂无等待任务',
+      note: m.pending_size || '暂无等待任务',
+      hint: m.pending_size ? m.pending_note || '' : '',
     },
     {
       key: 'watching',
@@ -72,6 +74,7 @@ const metrics = computed(() => {
       value: m.watching ?? 0,
       tone: 'warning',
       note: m.watching_size || '等待大小与时间稳定',
+      hint: '',
     },
     {
       key: 'failed',
@@ -79,8 +82,14 @@ const metrics = computed(() => {
       value: m.failed ?? 0,
       tone: 'error',
       note: m.failed_size || '没有失败任务',
+      hint: '',
     },
   ]
+  return items.map(item => ({
+    ...item,
+    zero: Number(item.value) === 0,
+    alert: item.tone === 'error' && Number(item.value) > 0,
+  }))
 })
 
 const current = computed(() => {
@@ -324,13 +333,38 @@ onBeforeUnmount(() => {
             v-for="item in metrics"
             :key="item.key"
             class="du-dash-kpi"
-            :class="`tone-${item.tone}`"
+            :class="[`tone-${item.tone}`, { 'is-zero': item.zero, 'is-alert': item.alert }]"
           >
-            <span class="du-dash-kpi-label">{{ item.label }}</span>
-            <span class="du-dash-kpi-value">
-              <strong>{{ item.value }}</strong>
-            </span>
+            <div class="du-dash-kpi-head">
+              <span class="du-dash-kpi-icon" aria-hidden="true">
+                <svg v-if="item.tone === 'success'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+                <svg v-else-if="item.tone === 'info'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="9" />
+                  <path d="M12 7v5l3.2 2" />
+                </svg>
+                <svg v-else-if="item.tone === 'warning'" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12Z" />
+                  <circle cx="12" cy="12" r="2.6" />
+                </svg>
+                <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M10.3 3.9 2.6 17a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" />
+                  <path d="M12 9v4" />
+                  <path d="M12 17h.01" />
+                </svg>
+              </span>
+              <span class="du-dash-kpi-label">{{ item.label }}</span>
+            </div>
+            <span class="du-dash-kpi-value">{{ item.value }}</span>
             <span class="du-dash-kpi-note" :title="item.note">{{ item.note }}</span>
+            <span v-if="item.hint" class="du-dash-kpi-hint" :title="item.hint">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 7v5l3.2 2" />
+              </svg>
+              <span>{{ item.hint }}</span>
+            </span>
           </div>
         </div>
 
@@ -402,13 +436,37 @@ onBeforeUnmount(() => {
   --border: rgba(15, 82, 74, 0.1);
   --chip: rgba(15, 82, 74, 0.045);
   --tone-success: #16a34a;
-  --tone-success-soft: rgba(22, 163, 74, 0.12);
-  --tone-info: #0891b2;
-  --tone-info-soft: rgba(8, 145, 178, 0.12);
+  --tone-success-strong: #15803d;
+  --tone-success-soft: rgba(22, 163, 74, 0.13);
+  --tone-success-faint: rgba(22, 163, 74, 0.05);
+  --tone-success-strong-soft: rgba(22, 163, 74, 0.22);
+  --tone-success-line: rgba(22, 163, 74, 0.26);
+  --tone-success-line-strong: rgba(22, 163, 74, 0.5);
+  --tone-success-bar: linear-gradient(180deg, #34d399, #16a34a);
+  --tone-info: #00a8a8;
+  --tone-info-strong: #008b8b;
+  --tone-info-soft: rgba(0, 200, 200, 0.13);
+  --tone-info-faint: rgba(0, 200, 200, 0.055);
+  --tone-info-strong-soft: rgba(0, 200, 200, 0.22);
+  --tone-info-line: rgba(0, 200, 200, 0.28);
+  --tone-info-line-strong: rgba(0, 200, 200, 0.55);
+  --tone-info-bar: linear-gradient(180deg, #33dede, #00a8a8);
   --tone-warning: #d97706;
-  --tone-warning-soft: rgba(217, 119, 6, 0.12);
+  --tone-warning-strong: #b45309;
+  --tone-warning-soft: rgba(217, 119, 6, 0.13);
+  --tone-warning-faint: rgba(217, 119, 6, 0.05);
+  --tone-warning-strong-soft: rgba(217, 119, 6, 0.22);
+  --tone-warning-line: rgba(217, 119, 6, 0.28);
+  --tone-warning-line-strong: rgba(217, 119, 6, 0.52);
+  --tone-warning-bar: linear-gradient(180deg, #fbbf24, #d97706);
   --tone-error: #dc2626;
-  --tone-error-soft: rgba(220, 38, 38, 0.1);
+  --tone-error-strong: #b91c1c;
+  --tone-error-soft: rgba(220, 38, 38, 0.11);
+  --tone-error-faint: rgba(220, 38, 38, 0.045);
+  --tone-error-strong-soft: rgba(220, 38, 38, 0.2);
+  --tone-error-line: rgba(220, 38, 38, 0.26);
+  --tone-error-line-strong: rgba(220, 38, 38, 0.5);
+  --tone-error-bar: linear-gradient(180deg, #f87171, #dc2626);
   --tone-neutral: #64748b;
   --tone-neutral-soft: rgba(100, 116, 139, 0.12);
   --tone-rapid: #0891b2;
@@ -433,13 +491,37 @@ onBeforeUnmount(() => {
   --border: rgba(255, 255, 255, 0.1);
   --chip: rgba(255, 255, 255, 0.06);
   --tone-success: #4ade9c;
+  --tone-success-strong: #6ee7b7;
   --tone-success-soft: rgba(74, 222, 156, 0.16);
+  --tone-success-faint: rgba(74, 222, 156, 0.06);
+  --tone-success-strong-soft: rgba(74, 222, 156, 0.26);
+  --tone-success-line: rgba(74, 222, 156, 0.3);
+  --tone-success-line-strong: rgba(74, 222, 156, 0.55);
+  --tone-success-bar: linear-gradient(180deg, #86efac, #4ade9c);
   --tone-info: #33dede;
+  --tone-info-strong: #7ff0ec;
   --tone-info-soft: rgba(0, 200, 200, 0.16);
+  --tone-info-faint: rgba(0, 200, 200, 0.06);
+  --tone-info-strong-soft: rgba(0, 200, 200, 0.26);
+  --tone-info-line: rgba(0, 200, 200, 0.3);
+  --tone-info-line-strong: rgba(0, 200, 200, 0.55);
+  --tone-info-bar: linear-gradient(180deg, #7ff0ec, #33dede);
   --tone-warning: #fbbf24;
+  --tone-warning-strong: #fcd34d;
   --tone-warning-soft: rgba(251, 191, 36, 0.16);
+  --tone-warning-faint: rgba(251, 191, 36, 0.06);
+  --tone-warning-strong-soft: rgba(251, 191, 36, 0.26);
+  --tone-warning-line: rgba(251, 191, 36, 0.32);
+  --tone-warning-line-strong: rgba(251, 191, 36, 0.55);
+  --tone-warning-bar: linear-gradient(180deg, #fde68a, #fbbf24);
   --tone-error: #f87171;
+  --tone-error-strong: #fca5a5;
   --tone-error-soft: rgba(248, 113, 113, 0.14);
+  --tone-error-faint: rgba(248, 113, 113, 0.055);
+  --tone-error-strong-soft: rgba(248, 113, 113, 0.24);
+  --tone-error-line: rgba(248, 113, 113, 0.32);
+  --tone-error-line-strong: rgba(248, 113, 113, 0.55);
+  --tone-error-bar: linear-gradient(180deg, #fca5a5, #f87171);
   --tone-neutral: rgba(238, 247, 245, 0.62);
   --tone-neutral-soft: rgba(255, 255, 255, 0.1);
   --tone-rapid: #33dede;
@@ -584,51 +666,66 @@ onBeforeUnmount(() => {
 .du-dash-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
 }
 .du-dash-kpi {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 5px;
   min-width: 0;
-  padding: 10px 12px;
-  border-radius: 12px;
+  padding: 12px 13px 12px 17px;
+  border-radius: 14px;
   background: var(--chip);
+  border: 1px solid transparent;
+}
+.du-dash-kpi::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 99px;
+  background: var(--tone-bar, var(--tone));
+}
+.du-dash-kpi-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.du-dash-kpi-icon {
+  width: 23px;
+  height: 23px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  background: var(--tone-soft);
+  color: var(--tone-strong, var(--tone));
+}
+.du-dash-kpi-icon svg {
+  display: block;
 }
 .du-dash-kpi-label {
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .du-dash-kpi-value {
-  display: flex;
-  align-items: baseline;
-  gap: 4px;
-  min-width: 0;
-}
-.du-dash-kpi-value strong {
-  font-size: 19px;
+  font-size: 23px;
   font-weight: 700;
-  letter-spacing: -0.4px;
-  line-height: 1.15;
+  letter-spacing: -0.5px;
+  line-height: 1.1;
+  color: var(--tone-strong, var(--tone));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.du-dash-kpi.tone-success .du-dash-kpi-value strong {
-  color: var(--tone-success);
-}
-.du-dash-kpi.tone-info .du-dash-kpi-value strong {
-  color: var(--tone-info);
-}
-.du-dash-kpi.tone-warning .du-dash-kpi-value strong {
-  color: var(--tone-warning);
-}
-.du-dash-kpi.tone-error .du-dash-kpi-value strong {
-  color: var(--tone-error);
 }
 .du-dash-kpi-note {
   font-size: 11px;
@@ -636,6 +733,41 @@ onBeforeUnmount(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.du-dash-kpi-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--tone);
+  opacity: 0.9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-dash-kpi-hint svg {
+  flex: none;
+}
+.du-dash-kpi-hint span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.du-dash-kpi.is-zero::before {
+  opacity: 0.35;
+}
+.du-dash-kpi.is-zero .du-dash-kpi-icon {
+  opacity: 0.6;
+}
+.du-dash-kpi.is-zero .du-dash-kpi-value {
+  color: var(--tone);
+  opacity: 0.5;
+}
+.du-dash-kpi.is-alert {
+  background: var(--tone-soft);
+  border-color: var(--tone-line-strong);
 }
 
 .du-dash-activity {
@@ -808,19 +940,31 @@ onBeforeUnmount(() => {
 
 .tone-success {
   --tone: var(--tone-success);
+  --tone-strong: var(--tone-success-strong);
   --tone-soft: var(--tone-success-soft);
+  --tone-line-strong: var(--tone-success-line-strong);
+  --tone-bar: var(--tone-success-bar);
 }
 .tone-info {
   --tone: var(--tone-info);
+  --tone-strong: var(--tone-info-strong);
   --tone-soft: var(--tone-info-soft);
+  --tone-line-strong: var(--tone-info-line-strong);
+  --tone-bar: var(--tone-info-bar);
 }
 .tone-warning {
   --tone: var(--tone-warning);
+  --tone-strong: var(--tone-warning-strong);
   --tone-soft: var(--tone-warning-soft);
+  --tone-line-strong: var(--tone-warning-line-strong);
+  --tone-bar: var(--tone-warning-bar);
 }
 .tone-error {
   --tone: var(--tone-error);
+  --tone-strong: var(--tone-error-strong);
   --tone-soft: var(--tone-error-soft);
+  --tone-line-strong: var(--tone-error-line-strong);
+  --tone-bar: var(--tone-error-bar);
 }
 .tone-rapid {
   --tone: var(--tone-rapid);
@@ -908,7 +1052,7 @@ onBeforeUnmount(() => {
   background: var(--chip);
 }
 .du-dash-skel--kpi {
-  height: 64px;
+  height: 104px;
 }
 .du-dash-skel--list {
   height: 76px;
